@@ -325,8 +325,11 @@ Host range each release actually declared (verify with `npm view dsh-session-sav
 | 0.3.0 | `>=0.2.1-rc.1` | no upper bound; first release that packs attachments |
 | 0.4.0 | `>=0.2.1-rc.1 <0.3.0-0` | upper bound added |
 | 0.4.1 | `>=0.2.1-rc.1 <0.3.0-0` | same |
+| 0.7.0 and later (trunk) | `>=0.2.1-rc.1 <0.4.0-0` | moved to the next MINOR after 0.3.0 was verified |
 
-The lower bound never moved: the attachment object layout that 0.3.0 depends on (`attachments/v1` with `objects`/`file-objects` shards) already exists in `@deepseek-ai/dsh-attachment-local@0.2.1-rc.1` (10 hits in that package), so it did not raise the floor. **The upper bound only arrived in 0.4.0** — earlier versions are not blocked by `engines` on dsh 0.3.x and will not error, but nobody has checked whether the APIs they use still exist. On dsh 0.3.0 and newer, use 0.4.x.
+The lower bound never moved: the attachment object layout that 0.3.0 depends on (`attachments/v1` with `objects`/`file-objects` shards) already exists in `@deepseek-ai/dsh-attachment-local@0.2.1-rc.1` (10 hits in that package), so it did not raise the floor. **The upper bound only arrived in 0.4.0** — earlier versions are not blocked by `engines` on dsh 0.3.x and will not error, but nobody has checked whether the APIs they use still exist. 0.6.1 and earlier declared `<0.3.0-0`, so on dsh 0.3.0 the whole bundle is skipped and the plugin disappears silently; 0.7.0 moves the bound to `<0.4.0-0` after verifying it on `0.3.0-rc.1` (plugin enters the composed tree, all four routes answer on a real host, a real v4 session round-trips).
+
+The desktop build (Deepseek Harness Desktop) runs the same `0.3.0-rc.1` runtime and the same `web` profile, sealed in the installation's `core.asar`, so 0.7.0 and later load there too; 0.6.1 and earlier were skipped as a whole bundle in the desktop build, which left no buttons in the UI. The shell additionally injects an HMR layer over the plugin source directory and puts a launch-token fence on `/api/*` (no cookie, 401); see `docs/DSH-API-SURFACE.md` §6.7 for the check.
 
 ```bash
 node scripts/bump.mjs patch     # bug fix
@@ -382,7 +385,7 @@ node test/pathkey.mjs             # path keys: byte-for-byte check against DSH's
 
 To check the English word list after touching the client: `DSH_TEST_LOCALE=en-US node test/client.mjs`.
 
-Most of the twenty-five suites run against their own temporary `DSH_HOME` (a fixture directory under `os.tmpdir()` built by `test/fixture.mjs`) and delete it afterwards, so **your real `~/.dsh` is never touched** and no session has to "happen to exist".
+Most of the twenty-six suites run against their own temporary `DSH_HOME` (a fixture directory under `os.tmpdir()` built by `test/fixture.mjs`) and delete it afterwards, so **your real `~/.dsh` is never touched** and no session has to "happen to exist".
 
 Three exceptions: `test/client.mjs` is a pure in-memory wiring test with no fixture directory and no disk IO, and `test/pathkey.mjs` only calls two pure functions, so it writes nothing either. In `test/dialog.mjs` the selector checks, the AppleScript / zenity argument assembly and the script BOM checks are pure static verification and run anywhere, while only the few assertions that launch the real `powershell.exe` to verify CJK encoding are skipped off Windows (they print `⏭  跳过` — a skip is not a pass). The other eight are cross-platform.
 

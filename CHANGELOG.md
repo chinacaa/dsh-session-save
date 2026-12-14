@@ -5,6 +5,19 @@
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-14
+
+### 新增
+
+- **支持 DSH 0.3.0**。`engines.dsh` 的上界从 `<0.3.0-0` 移到 `<0.4.0-0`，并在 `0.3.0-rc.1` 上实测：`dsh --dump-config --profile web` 的组合树里有 `session-save`，四条 `/api/session.*` 路由在真实宿主里应答，真实 v4 会话打包与导入往返一致（行数、帧数、`header.version` 都对得上）。旧上界会把插件整条 bundle 跳过，装了就静默消失。
+- **文件附件按展示名回填别名**。DSH 0.3.0 起 file 附件的字节写在 `attachments/v1/file-objects/<2>/<sha>`，读取走按名字的 `attachments/v1/files/<2>/<sha>/<name>`。只回填字节的包导进 0.3.0 以后引用在、文件打不开。现在导入会从会话日志里读出「哈希 → 展示名」，把别名建出来（硬链接优先，跨卷退回复制，已存在跳过），返回值多一个 `aliased`。
+- **支持桌面版（Deepseek Harness Desktop）**。桌面版跑的是同一套 `web` profile 与同一个 `0.3.0-rc.1` 运行时（封在安装目录的 `core.asar` 里）。0.6.1 在那里被 `engines` 跳过，界面上按钮全不见。上界挪到 `<0.4.0-0` 之后用桌面自带 Electron 复核：`--dump-config --profile web` 的组合树里有 `session-save`；临时宿主上 `/api/session.workspaces` 200、`/api/session.save` 空体 400 `missing sessionId`、`/api/session.locales` 200，首页 HTML 里客户端半已挂。桌面壳的 HMR 层只做模块级热重载，`engines` 门只在组合阶段判一次——范围变了要重启桌面。
+
+### 变更
+
+- **外名一律消毒**。别名文件名走 `fileLeafName`：`/` 与 `\` 只留叶子、控制字符剔除、Windows 禁用字符换 `_`、设备名加 `_` 前缀、按 UTF-8 字节截到 255、空名兜底 `file`。展示名来自别人的包，不能拿来直接拼路径。
+- **附件种类目录加一档 `files-alias → files`**。`ATTACH_KIND_DIR` 现在覆盖 `objects` / `files` / `files-alias` 三个名字；打包与导入的条目名不变（仍是 `attachments/{objects,files}/<2>/<sha>`），别名只在回填时落盘。
+
 ## [0.6.1] - 2026-11-27
 
 ### 新增

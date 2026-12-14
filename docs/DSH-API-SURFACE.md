@@ -406,6 +406,56 @@ npm 上 `@deepseek-ai/dsh` 的 `dist-tags`：`latest = 0.2.1-rc.2`（`alpha = 0.
 
 二十套 **637 条全绿**，与发版前一致，零回退。
 
+### 6.5 0.2.2-alpha.2 → 0.3.0-rc.1（2026-12-13，插件 0.6.1 + R6）
+
+本机 `npm i -g @deepseek-ai/dsh` 升到 `0.3.0-rc.1` 后，插件**被整条 bundle 跳过**：`dsh --dump-config --profile web` 里没有 `dsh-session-save`，启动日志给的理由就是 `engines.dsh` 不满足（`0.3.0-rc.1` 不在 `>=0.2.1-rc.1 <0.3.0-0` 内）。`~/.dsh/profiles/web/node_modules/.modules.yaml` 里也没有它的条目，所以不是「装了没生效」，是「根本没被装进组合」。
+
+逐条核对后改的范围与代码：
+
+| 接口 | 0.3.0-rc.1 实测 | 处置 |
+| --- | --- | --- |
+| `engines.dsh` 判定 | `dsh-app-boot/lib/index.js:7987-8005`，仍是 `semver.satisfies(runtime, range, { includePrerelease: true })`，own `engines.dsh` 单独裁决 | 上界改 `<0.4.0-0` |
+| 插槽 `conversation.session.header.utilities` | 仍在（`dsh-client` 里 5 个包引用该座位名） | 不用改 |
+| 插槽 `conversation.hero.options` | 仍在（4 个包引用） | 不用改 |
+| `connection.fetch.register(route)` | `dsh-client-connection/lib/index.js` 里 `get fetch()` 返回 `{ register: (route) => this.registerFetchRoute(owner, route) }`，`methods` / `requestBody` / `path` / `fetch` 形状未变；重复 path 抛错、共享 handler 要求 `principal.kind === "owner"` | 不用改 |
+| 路由前缀 | 真实宿主 `GET /api/session.workspaces` → 200、`POST /api/session.save` 缺参 → 400 `missing sessionId`、`/api/session.open` 无窗取消 → 200 `cancelled` | 不用改 |
+| `projectKey` / `encodeSegment` | 官方实现仍为「尾分隔符折叠不剪尾 / 根兜底 `root` / UTF-8 码元转义 / `slice(0,251)`」 | `test/pathkey.mjs` 的 oracle 重抄后逐档一致 |
+| 会话日志文件名 | `sessionFormatLogFilename(version)` → `session.v4.jsonl` + `.zstd`，`SESSION_FORMAT_VERSION = 4` | 不用改 |
+| 附件对象库 | `attachments/v1`：`objects/<2>/<sha>`（图片字节）、`file-objects/<2>/<sha>`（文件字节）、`files/<2>/<sha>/<name>`（可读别名，`publishImmutableAlias` 硬链接） | **要改**：导入时补别名（见 §6.6 与 F52–F54） |
+
+改完后 `dsh --dump-config --profile web` 的组合树里重新出现 `id: session-save`；被跳过的是另外四个插件（`@changfenhuang/dsh-genui`、`dsh-ops`、`dsh-call-session`、`dsh-tool-search`），与本插件无关。
+
+### 6.6 真实 v4 会话在 0.3.0 上的往返（同一台机，2026-12-13）
+
+用临时 profile 起 `dsh --profile web --port 0 --no-open`（端口随机、进程用完即杀、不碰用户的 `~/.dsh` 数据根之外的写入），对真实会话 `de4b594c-cc26-4e67-915b-799958aaf8f0` 走了一遍：
+
+- 打包：`GET /api/session.save?sessionId=…&deliver=download` → 200、186 820 B、4 条目（`session/session.v4.jsonl.zstd` 185 274 B / `manifest.json` / `LOCK.json` / `SUMMARY.md`）；manifest 里 `session.version 4`、`frames 76`、`lines 144`、`agentPreset standard`。
+- 导入：在临时 `DSH_HOME` 里 `importPackage` → `status: opened`；落地日志 144 行、`header.version 4`、`header.id` 换成本机新 id、`cwd` 换成目标工作区、体检无改动；二次导入 `opened`（reuse 幂等）。
+- 结论：v4 格式、帧结构、`projectKey`、附件前缀在 0.3.0 上一致；唯一的行为差异是 file 附件的**读取路径变成 `files/<2>/<sha>/<name>`**，所以 R6 补了别名回填。
+
+### 6.7 桌面版（Deepseek Harness Desktop）
+
+桌面版不是另一套运行时：它跑的就是 `~/.dsh/profiles/web` 这套 profile，外面套一个 Electron 壳。
+
+- 运行时位置：`%APPDATA%\dsh-tauri\dependencies\dsh\core.asar`（封存 asar）。里面 `@deepseek-ai/dsh`、`dsh-app-boot`、`dsh-client-connection`、`dsh-session-persistence-jsonl`、`dsh-client-ui-conversation`、`dsh-attachment-local`、`dsh-home-paths` 全部是 `0.3.0-rc.1`；`resources\manifest.jsonc` 声明 `engines.dsh.minimum = 0.3.0-alpha.1`，入口是 asar 内的 `node_modules/@deepseek-ai/dsh/lib/bin.js`。
+- 用哪个 profile：`web`。桌面日志里 `profiles\web` 命中 16 次、`profiles\desktop` 命中 0 次；`profiles\desktop` 是个空壳（只有 3 个官方 bundle，没有 `dependencies`），桌面不用它。
+- 壳额外做两件事：启动时注入 HMR 层（`%APPDATA%\dsh-tauri\cordis.hmr.patch.yml`，`base` 指到本仓库，改代码会热重载）；给 `/api/*` 挂 launch-token 门，不带 cookie 一律 401，token 在打印出来的 `?token=` 里。
+- 0.6.1 在桌面上是静默消失的：`2026-12-13 14:43:08` 的 `desktop.log` 里有 `skipping profile bundle "dsh-session-save": … requirements {"engines.dsh":">=0.2.1-rc.1 <0.3.0-0"}`。上界挪到 `<0.4.0-0` 之后这条消失。
+
+复核不需要重启桌面——用桌面自带的 Electron 直接跑 asar 里的 CLI：
+
+```powershell
+$exe = "$env:LOCALAPPDATA\Deepseek Harness Desktop\runtime\win32-x64\DSH Tauri.exe"
+$entry = "$env:APPDATA\dsh-tauri\dependencies\dsh\core.asar\node_modules\@deepseek-ai\dsh\lib\bin.js"
+$env:ELECTRON_RUN_AS_NODE = "1"
+& $exe $entry --version                                   # → 0.3.0-rc.1
+& $exe $entry --dump-config --profile web | Select-String 'session-save'
+```
+
+2026-12-13 实测：组合树里有 `- id: session-save` / `name: dsh-session-save`，skipping 列表只剩 `@changfenhuang/dsh-genui`、`dsh-ops`、`dsh-call-session`、`dsh-tool-search` 四个旧插件。再用 `& $exe $entry web --port 0 --no-open` 起临时宿主：`POST /api/session.workspaces` → 200（真实工作区列表）、`POST /api/session.save` 空体 → 400 `missing sessionId`、`GET /api/session.locales` → 200，首页 HTML 里 `dsh-session-save` 命中 5 次（客户端半已挂），进程用完即杀。
+
+桌面实例本身要重启才会重新组合。HMR 只热重载已装载的模块，不会把被 `engines` 跳过的 bundle 拉回来。
+
 ## 7. `engines.dsh` 的接口倒推依据
 
 §6 记的是「两个版本之间差了什么」；这一节记的是**下限本身从哪来**。
@@ -427,8 +477,8 @@ npm 上 `@deepseek-ai/dsh` 的 `dist-tags`：`latest = 0.2.1-rc.2`（`alpha = 0.
 | 9 | `session.openWorkspacePath({ path, action })`（Session Remote） | `client.js:1156` | 「在文件管理器里显示」静默失效，其余正常 | `UNKNOWN` |
 | 10 | `sessions.refresh()` | `client.js` 的打开流程 | 打开后会话列表不更新（导入本身成功） | `UNKNOWN` |
 | 11 | 会话日志 `/` 文件名形状 `session.v4.jsonl.zstd` | `index.js:463-466` | 打包扫不到会话文件 | `UNKNOWN` |
-| 12 | 附件对象库 `$DSH_HOME/attachments/v1/{objects,files}/<前两位>/<sha256>` | `index.js:480` | 附件既带不走也回填不了 | **≤0.2.0-rc.1**（实测，见 7.2） |
-| 13 | `engines.dsh` 自身的判定实现（`semver.satisfies` + `includePrerelease`） | `docs` 本文 §1 | 范围写了不生效 | `UNKNOWN`（判定逻辑在 `dsh-app-boot/lib/index.js:276-283`，未回溯到首次版本） |
+| 12 | 附件对象库 `$DSH_HOME/attachments/v1`：`objects/<2>/<sha>`（图片）、`file-objects/<2>/<sha>`（文件字节）、`files/<2>/<sha>/<name>`（可读别名，0.3.0 起是文件附件的**读取**入口） | `index.js` 的 `ATTACH_KIND_DIR` / `attachmentRootDir` / `restoreAttachments` | 附件既带不走也回填不了；只回填字节时 0.3.0 上引用在、文件打不开 | 字节布局 **≤0.2.0-rc.1**；`files/<2>/<sha>/<name>` 别名 **0.3.0**（实测，见 6.5/6.6） |
+| 13 | `engines.dsh` 自身的判定实现（`semver.satisfies` + `includePrerelease`） | `docs` 本文 §1 | 范围写了不生效 | `UNKNOWN`（0.2.x 在 `dsh-app-boot/lib/index.js:276-283`，0.3.0 在 `:7987-8005`；首次版本未回溯） |
 
 **下限 = 上表里最晚的那个「首次可用版本」。** 现在只有第 2 行有实测值，其余标 `UNKNOWN`——`UNKNOWN` 不等于「更早」，只是还没验。
 
@@ -476,7 +526,7 @@ done
 
 ### 7.4 现状
 
-- `package.json` 的 `engines.dsh` 当前是 `>=0.2.1-rc.1 <0.3.0-0`：下限的硬依据是第 2 行，上限的依据是 semver 语义（见 7.5）。
+- `package.json` 的 `engines.dsh` 当前是 `>=0.2.1-rc.1 <0.4.0-0`：下限的硬依据是第 2 行，上限的依据是 semver 语义（见 7.5）。上界之所以从 `<0.3.0-0` 挪到 `<0.4.0-0`，是 2026-12-13 在 `0.3.0-rc.1` 上做完 §6.5/§6.6 那轮实测的结论，不是跟着新版号走的；`0.4.0-0` 及之后仍未验证，按规矩留在范围外。
 - 第 3–11 行、13 行尚未逐版回溯。它们**不影响现有下限的正确性方向**（下限由最晚者决定，未验项只会让下限可能偏低），但**影响上限的声明**：`>=` 开口成立的前提是「下限之后每个已发布版本都实测过」，这条现在也没做到（0.2.1-rc.2 / rc.4 / rc.5 / 0.2.2-alpha.2 未跑）。
 - 因此当前写法应当读作「**已知在 0.2.1-rc.1 上可用**」，不是「0.2.1-rc.1 之后全都验证过」。要把它变成后者，按 `AGENTS.md`「改范围的前置条件」逐版本跑十二套，把结果记进 §6。
 
@@ -497,6 +547,8 @@ done
 | `0.3.0-rc.1` | ALLOW | **ALLOW** | BLOCK |
 | `0.3.0` | ALLOW | BLOCK | BLOCK |
 | `0.4.0` | ALLOW | BLOCK | BLOCK |
+
+把第三列的 `<0.3.0-0` 换成 `<0.4.0-0`（2026-12-13 之后实际使用的写法）后，表里只有两行变：`0.3.0-alpha.1` 与 `0.3.0-rc.1` 由 BLOCK 变 ALLOW，`0.4.0-0` 与 `0.4.0` 仍 BLOCK。
 
 两条结论：
 

@@ -371,8 +371,11 @@ New-Item -ItemType Junction -Path "$env:USERPROFILE\.dsh\profiles\web\node_modul
 | 0.3.0 | `>=0.2.1-rc.1` | 没有上界；起包内带附件对象 |
 | 0.4.0 | `>=0.2.1-rc.1 <0.3.0-0` | 补上界 |
 | 0.4.1 | `>=0.2.1-rc.1 <0.3.0-0` | 同上 |
+| 0.7.0 及以后（主干） | `>=0.2.1-rc.1 <0.4.0-0` | 0.3.0 起实测通过后挪到下一个 MINOR |
 
-下界四个版本一致，因为 0.3.0 起依赖的附件对象库布局（`attachments/v1` 与 `objects`/`file-objects` 分片）在 `@deepseek-ai/dsh-attachment-local@0.2.1-rc.1` 里就已经存在（实测该包内命中 10 处），没有把下界推高。**上界是 0.4.0 才补的**：更早的版本在 dsh 0.3.x 上不会被 `engines` 挡住，装了也不报错，但那些接口还在不在没人验过。在 dsh 0.3.0 及以上请用 0.4.x。
+下界四个版本一致，因为 0.3.0 起依赖的附件对象库布局（`attachments/v1` 与 `objects`/`file-objects` 分片）在 `@deepseek-ai/dsh-attachment-local@0.2.1-rc.1` 里就已经存在（实测该包内命中 10 处），没有把下界推高。**上界是 0.4.0 才补的**：更早的版本在 dsh 0.3.x 上不会被 `engines` 挡住，装了也不报错，但那些接口还在不在没人验过。0.6.1 及更早的上界是 `<0.3.0-0`，在 dsh 0.3.0 上会被整条 bundle 跳过——装了就静默消失，这也是 0.7.0 把上界挪到 `<0.4.0-0` 的原因（在 `0.3.0-rc.1` 上实测过：插件能进组合树、四条路由在真实宿主应答、真实 v4 会话往返一致）。
+
+桌面版（Deepseek Harness Desktop）跑的是同一套 `0.3.0-rc.1` 运行时与同一个 `web` profile，封在安装目录的 `core.asar` 里，所以 `0.7.0` 起在桌面上同样装载；`0.6.1` 及更早在桌面版里被整条 bundle 跳过，界面上就是没有按钮。桌面壳另外注入一层 HMR（盯着插件源码目录）并给 `/api/*` 挂 launch-token 门（不带 cookie 一律 401），复核方法见 `docs/DSH-API-SURFACE.md` §6.7。
 
 改版本用脚本，别手改（它会同步 `CHANGELOG.md`）：
 
@@ -430,7 +433,7 @@ node test/pathkey.mjs             # 路径键：与 DSH 官方的目录名算法
 
 改客户端后想验英文词表：`DSH_TEST_LOCALE=en-US node test/client.mjs`。
 
-二十五套测试大多跑在自己的临时 `DSH_HOME`（`test/fixture.mjs` 在 `os.tmpdir()` 下建的夹具目录）里，跑完自动删掉，**不碰真实的 `~/.dsh`**，也不要求本机"恰好有会话"。完整清单与逐套条数见 [`AGENTS.md`](AGENTS.md)。
+二十六套测试大多跑在自己的临时 `DSH_HOME`（`test/fixture.mjs` 在 `os.tmpdir()` 下建的夹具目录）里，跑完自动删掉，**不碰真实的 `~/.dsh`**，也不要求本机"恰好有会话"。完整清单与逐套条数见 [`AGENTS.md`](AGENTS.md)。
 
 几套例外：`test/client.mjs` 是纯内存接线测试，不建夹具目录也不读写磁盘；`test/pathkey.mjs` 只调纯函数，同样不落盘；`test/locales.mjs` 只读 `locales/`。`test/dialog.mjs` 里「选择器判据 / AppleScript 与 zenity 参数拼装 / 脚本 BOM」这几组是纯静态校验、跨平台可跑，只有真拉 `powershell.exe` 验中文编码的几条在非 Windows 上跳过（会打印 `⏭  跳过`，不算通过）；`test/dsh-list.mjs` 在没装 DSH 的机器上整条跳过。其余套件跨平台。
 

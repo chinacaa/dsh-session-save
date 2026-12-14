@@ -535,7 +535,7 @@ const LOG_NAME_RE = /^session(\.[0-9A-Za-z]+)?\.jsonl(\.zstd)?$/;
  * 目录名照抄 DSH 的约定，别在自己这里发明一套。
  */
 const ATTACH_ENTRY_RE = /^attachments\/(objects|files)\/([0-9a-f]{2})\/([0-9a-f]{64})$/;
-const ATTACH_KIND_DIR = { objects: 'objects', files: 'file-objects' };
+const ATTACH_KIND_DIR = { objects: 'objects', files: 'file-objects', 'files-alias': 'files' };
 const ATTACH_REF_RE = /(?:attachmentId|fileId)\\?"\s*:\s*\\?"sha256:([0-9a-f]{64})/g;
 
 /** 内容寻址对象在本机的根目录（按 kind 分 objects / file-objects）。 */
@@ -789,11 +789,116 @@ function restoreBili(entries, expectedSessionId, backupWanted = true) {
   }
 }
 
-function restoreAttachments(entries) {
+/* ─────── 文件名别名：DSH 0.3.0 起 file 附件按展示名落在 `files/<2>/<sha>/<name>` ─────── */
+
+/**
+ * 复刻 DSH `@deepseek-ai/dsh-attachment-local` 的 `fileLeafName`。
+ * 不是「随手起个名字」：DSH 的 `ensureFileReference` 要求 `ref.name === fileLeafName(ref.name)`，
+ * 别名目录名与日志里的 name 差一个字符，那条引用就再也读不到字节——哈希对得上也没用，它只按 name 拼路径。
+ */
+const WINDOWS_DEVICE_NAME = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/iu;
+
+function isWindowsDeviceName(name) {
+  const dot = name.indexOf('.');
+  const stem = (dot < 0 ? name : name.slice(0, dot)).replace(/[. ]+$/u, '');
+  return WINDOWS_DEVICE_NAME.test(stem);
+}
+
+/** 按 UTF-8 字节数截断，不切断多字节字符（DSH 同名工具的行为）。 */
+function utf8Prefix(value, maxBytes) {
+  let bytes = 0;
+  let prefix = '';
+  for (const character of Buffer.from(value).toString('utf8')) {
+    const characterBytes = Buffer.byteLength(character);
+    if (bytes + characterBytes > maxBytes) break;
+    prefix += character;
+    bytes += characterBytes;
+  }
+  return prefix;
+}
+
+/** 展示名 → 安全叶子名。两种分隔符都手工剥：POSIX 上 `\\` 不是分隔符，basename 会漏出整条本机路径。 */
+export function fileLeafName(value) {
+  if (typeof value !== 'string') return 'file';
+  const cut = Math.max(value.lastIndexOf('/'), value.lastIndexOf('\\'));
+  let clean = (cut < 0 ? value : value.slice(cut + 1)).replace(/[\u0000-\u001f\u007f]/gu, '');
+  clean = clean.replace(/[<>:"|?*]/gu, '_').trim().replace(/[. ]+$/u, '');
+  if (isWindowsDeviceName(clean)) clean = `_${clean}`;
+  clean = utf8Prefix(clean, 255).replace(/[. ]+$/u, '');
+  if (clean === '' || clean === '.' || clean === '..') return 'file';
+  return clean;
+}
+
+/**
+ * 从会话日志里读「file 附件 sha → 展示名」。别名只能靠日志还原：
+ * 包里只有内容地址，名字是 DSH 写日志时带的，.dsproj 不单独存。
+ */
+function collectFileNames(text) {
+  const out = new Map();
+  const visit = (node) => {
+    if (node === null || typeof node !== 'object') return;
+    if (Array.isArray(node)) {
+      for (const item of node) visit(item);
+      return;
+    }
+    const ref = typeof node.attachmentId === 'string' ? node.attachmentId : typeof node.fileId === 'string' ? node.fileId : undefined;
+    if (ref !== undefined && typeof node.name === 'string' && node.name !== '') {
+      const matched = /^sha256:([0-9a-f]{64})$/.exec(ref);
+      if (matched !== null) {
+        const set = out.get(matched[1]) ?? new Set();
+        // 一个对象挂多个别名是正常的（同名文件被引用两次），但要有上限，别让坏日志撑爆目录。
+        if (set.size < 8) set.add(fileLeafName(node.name));
+        out.set(matched[1], set);
+      }
+    }
+    for (const value of Object.values(node)) {
+      if (value !== null && typeof value === 'object') visit(value);
+    }
+  };
+  for (const line of text.split('\n')) {
+    const trimmed = line.trim();
+    if (trimmed === '' || trimmed[0] !== '{') continue;
+    try {
+      visit(JSON.parse(trimmed));
+    } catch {
+      /* 坏行交给体检；这里只需要能解出来的那部分 */
+    }
+  }
+  return out;
+}
+
+/** 建别名：先硬链接（零拷贝），不支持时退回复制。已存在一律跳过。 */
+function linkAlias(objectPath, aliasPath) {
+  if (fs.existsSync(aliasPath)) return false;
+  fs.mkdirSync(path.dirname(aliasPath), { recursive: true });
+  try {
+    fs.linkSync(objectPath, aliasPath);
+    return true;
+  } catch {
+    try {
+      fs.copyFileSync(objectPath, aliasPath);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
+
+function restoreAttachments(entries, logBuf) {
   let written = 0;
   let skipped = 0;
   let rejected = 0;
   let bytes = 0;
+  let aliased = 0;
+  // 名字解析失败不该让整个导入失败：别名只影响「DSH 能不能按名字读回这份文件」。
+  let fileNames = new Map();
+  if (logBuf !== undefined && logBuf !== null) {
+    try {
+      fileNames = collectFileNames(decodeLogText(logBuf));
+    } catch {
+      fileNames = new Map();
+    }
+  }
   for (const [name, data] of entries) {
     const match = ATTACH_ENTRY_RE.exec(name);
     if (match === null) continue;
@@ -833,7 +938,19 @@ function restoreAttachments(entries) {
       rejected += 1;
     }
   }
-  return { written, skipped, rejected };
+  // 字节到位之后再补别名：`file-objects/<2>/<sha>` 有了内容，`files/<2>/<sha>/<name>` 才链得起来。
+  // DSH 0.3.0 读文件附件只走别名路径，缺了它等于「引用在、文件打不开」。
+  for (const [sha, names] of fileNames) {
+    const aliasDir = path.join(attachmentRootDir('files-alias'), sha.slice(0, 2), sha);
+    const objectPath = path.join(attachmentRootDir('files'), sha.slice(0, 2), sha);
+    if (!fs.existsSync(objectPath)) continue;
+    for (const leaf of names) {
+      const aliasPath = path.join(aliasDir, leaf);
+      if (!isInside(aliasDir, aliasPath)) continue;
+      if (linkAlias(objectPath, aliasPath)) aliased += 1;
+    }
+  }
+  return { written, skipped, rejected, aliased };
 }
 
 /** 把一段路径解析成真实落点：从最深的已存在祖先开始 realpath，再把剩下的段拼回去。 */
@@ -2642,7 +2759,7 @@ function importPackage(sourcePath, options = {}) {
       // 但用户明确选了「覆盖」时必须往下走：这一支只是「打开已有内容」的快捷路，
       // 它不能替用户决定「别覆盖」——否则点了覆盖看到的还是旧内容（2026-11-02 报的 bug）
       // 直接打开本机这份，也照样回填附件：用户很可能就是拿这个包来补上次没带过来的图
-      const attachRestore = restoreAttachments(entries);
+      const attachRestore = restoreAttachments(entries, existing.buf);
       const biliRestore = restoreBili(entries, id, backupWanted);
       const repairReport = repairInPlace(existing.file, { backup: backupWanted });
       const result = {
@@ -2708,7 +2825,7 @@ function importPackage(sourcePath, options = {}) {
       };
     } else if (mode === 'reuse') {
       // 直接打开本机这份，也照样回填附件：用户很可能就是拿这个包来补上次没带过来的图
-      const attachRestore = restoreAttachments(entries);
+      const attachRestore = restoreAttachments(entries, existing.buf);
       const biliRestore = restoreBili(entries, id, backupWanted);
       const repairReport = repairInPlace(existing.file, { backup: backupWanted });
       const result = {
@@ -2842,7 +2959,7 @@ function importPackage(sourcePath, options = {}) {
   let repaired;
   let contextReport;
   try {
-    attached = restoreAttachments(entries);
+    attached = restoreAttachments(entries, buf);
     // 只回填本来那个会话的状态：relocate / copy 换过 id 之后，写进新槽位等于
     // 把原会话的折叠进度复制一份过去，而写回原槽位又会覆盖别人的东西。
     biliAttached =

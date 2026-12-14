@@ -1,6 +1,6 @@
 {
   "name": "dsh-session-save",
-  "version": "0.6.1",
+  "version": "0.7.0",
   "description": "Save the current Session to a .dsproj file from the Session header, Word-style: first save asks where, later saves overwrite the same file. Also opens a .dsproj from disk and switches to that Session.",
   "type": "module",
   "main": "index.js",
@@ -45,7 +45,7 @@
     "url": "https://github.com/chinacaa/dsh-session-save/issues"
   },
   "engines": {
-    "dsh": ">=0.2.1-rc.1 <0.3.0-0"
+    "dsh": ">=0.2.1-rc.1 <0.4.0-0"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.0.1"

@@ -2,7 +2,7 @@
 
 本文从代码反推功能面（`index.js` 四条路由 + `client.js` 五个插槽项），逐条列出可观测行为、期望结果，以及由哪套测试覆盖。测试分两层：
 
-- **二十五套自动化回归**（`test/*.mjs`）：`node test/<name>.mjs` 单独可跑，共 801 条用例（`grep -c '✅'` 逐行相加的实测值）。`smoke.mjs` 用 `throw` 断言、只在末尾打一行汇总，表里按 1 计（实际 12 处检查）。
+- **二十六套自动化回归**（`test/*.mjs`）：`node test/<name>.mjs` 单独可跑，共 813 条用例（`grep -c '✅'` 逐行相加的实测值）。`smoke.mjs` 用 `throw` 断言、只在末尾打一行汇总，表里按 1 计（实际 12 处检查）。
 - **审计验收脚本**（未随仓库分发）：针对历史漏洞的复现/防回归，判据写在下表里，可照着重写。
 
 所有套件都通过 `test/fixture.mjs` 自建临时 `DSH_HOME`（`os.tmpdir()` 下），跑完自删——**不读也不改真实 `~/.dsh`**，所以在任何机器、任何数据状态下结果一致。功能面的 F 编号是本文与 `test/*.mjs` 注释共同引用的锚点，改动功能时两边一起改。
@@ -96,10 +96,14 @@
 | F49 | 打开记忆目录 | `MemoryNotice` 走 `remote.session.openWorkspacePath({ path, action: 'reveal' })`，`inject` 里声明 `remote` 与 `remote.session`。**不得**调 `uiWorkspace.openPath`——DSH 的 `uiWorkspace` 没有这个方法，`typeof … === 'function'` 恒假，按钮点了没反应且不报错。目录只能用 `reveal`（省略 `action` 是「用默认应用打开」，对目录会失败） |
 | F50 | 保存前确认目标还在 | 保存的目标是「那个路径上的那个文件」，不是「那个路径」。①手动保存：走「记住的路径」（`reusedRemembered`）且没带 `recreate=1` 时先 `fs.existsSync(target)`，不在就返回 `409 {status:'missing-target', path, name, dir, suggested}`，**一个字节都不写**；写盘阶段抛 `ENOENT` 也归到这个状态而不是 500。②自动保存：`autosaveOnce` 在 `lockBlocks` 之后、`staleOf` 之前先查目标在不在，不在就 `delete state.autosave[id]` + 记 `state.missing[id] = {path, detectedAt}` 后直接返回；`catch` 里的 `ENOENT` / 「目标目录不存在」同样走这条熔断。③打包写入一律 `writeAtomic(..., { createDir: false })`，目录不存在抛「目标目录不存在」，不再 `mkdir -p` 顺手把目录和文件一起造出来。④`missing` 在打开成功、保存成功、自动保存成功后清掉 |
 | F51 | 附件随包带走与回填 | 会话日志只存 `sha256:` 引用，图片/文件字节在 `DSH_HOME/attachments/v1/{objects,file-objects}/<前2>/<sha64>` 的独立对象库——只导日志的包换机打开必然 `ATTACHMENT_NOT_FOUND`，且重试不自愈。①打包：`attachmentRefs(buf)` 从解压后的日志文本抓 `attachmentId` / `fileId` 的 `sha256:` 引用（正则容忍 JSON 内嵌时被转义的引号），逐条去对象库读，**读出来重算哈希对不上就不带**，条目名 `attachments/<objects\|files>/<前2>/<sha256>`；本机没有的记进 `manifest.attachments.missing` 并写进 `SUMMARY.md`；`options.includeAttachments === false` 可关。②回填：`restoreAttachments(entries)` 三道校验——条目名匹配 `ATTACH_ENTRY_RE`、分片目录必须等于哈希前两位、`cryptoHash(data) === sha`，任一不成立计 `rejected` 跳过；目标已存在计 `skipped`（内容寻址幂等）；落盘映射 `objects → objects`、`files → file-objects`。③`ENTRY_ALLOW` 与 `CONTENT_ENTRY` 放行 `attachments/` 前缀，`verifyPackage` 仍要求这些条目在 `parts` 里声明。④导入返回值新增 `attachmentsWritten` / `attachmentsSkipped` / `attachmentsRejected` |
+| F94 | 文件附件的展示名别名 | DSH 0.3.0 起 file 附件的字节在 `attachments/v1/file-objects/<2>/<sha>`，读取走 `attachments/v1/files/<2>/<sha>/<name>`。导入时除回填字节外，还要从会话日志的 `attachmentId` / `fileId` 取展示名，在 `files/<2>/<sha>/<name>` 建别名（硬链接优先，跨卷退回复制；已存在跳过），返回值带 `aliased` 计数。别名建不出来不影响导入本身 |
+| F95 | 外名规则 `fileLeafName` | `/` 与 `\` 一律当分隔符只留叶子；控制字符剔除；`<>:"\|?*` 换 `_`；`CON`/`PRN`/`AUX`/`NUL`/`COM1-9`/`LPT1-9`（含带扩展名）加 `_` 前缀；按 UTF-8 字节截到 255 且不切坏多字节字符；空名、`.`、`..`、纯空格兜底 `file`；幂等 |
+| F96 | 别名只从日志推，不信包 | 展示名只来自解压后的会话日志（`collectFileNames` 认 `sha256:<64>` 且该对象带非空 `name`）；日志解不出来时别名表为空、导入照常完成；包内不额外携带名字表，避免打包方自证 |
+| F97 | 宿主范围覆盖 0.3.0 | `engines.dsh` 上界 `<0.4.0-0`；在 `0.3.0-rc.1` 上实测：`dsh --dump-config --profile web` 组合树里有 `session-save`、四条路由在真实宿主应答（`workspaces` 200、`save` 缺参 400、`open` 取消 200）、真实 v4 会话打包与导入往返一致。`audit-r6.mjs` 用自实现的 `satisfies` 钉住接受/拒绝边界 |
 
 ## 二、测试矩阵（用例 → 期望 → 覆盖）
 
-### 二十五套回归
+### 二十六套回归
 
 | 套件 | 条数 | 覆盖功能 | 关键期望 |
 | --- | --- | --- | --- |
@@ -113,6 +117,7 @@
 | `test/audit-r3.mjs` | 46 | R3-1–R3-8 | 坏包/截断包走 `package-broken` 而不是裸 500；落盘名前逐段校验（尾点、ADS 冒号、CON/NUL）且被拒时零残留；`writeAtomic` 失败后 ADS 裸文件被清掉；未来时间戳的锁放行、侧车锁冲突是 409 且 `ignoreLock` 能真绕过；`trimSession` 没丢东西不再报 `trimmed:true`；`ENTRY_SINCE` 每项 ≤ `PLUGIN_VERSION` |
 | `test/audit-r4.mjs` | 36 | F80–F84 | U1 累计超上限抛 `E_LOG_TOO_LARGE` 且文案说「包太大、不是损坏」，默认额度下多帧包照常；U2 末帧缺 checksum 时帧表少一帧、`truncated` 为真、体检报告带出、覆盖率闸拒写；U3 校验失败包不落 `paths`、成功包记下 `paths` 与 `stamps`、别的会话键原样保留；U4 root 是链接 / dest 是链接 / dest 经链接逃出 root 三种情形（前两者判是、逃出判否）；U5 别工区 slug → `memoryForeign:true` + `memoryForeignSlug` + 实际落点，同工区不误报 |
 | `test/audit-r5.mjs` | 66 | F88–F93 | OV-1 copy/relocate 换新 id 后 `paths[newId]` 为空、源包首存 975 B 不变、`saveTarget` 为 `null`；OV-2 `owners` 由 `paths` 推导、撞成一组时记 `shared`；OV-3 别人的包 `staleOf` 报 `foreign-package` 且带出包内 id、自己的包与读不出归属的文件都不误拦；OV-4 覆盖前必有 `.bak`；OV-6 relocate 返回体的 `sessionId` 与 `target` 同源；NEG reuse 快速路仍记住保存目标（合法路径没被误伤） |
+| `test/audit-r6.mjs` | 12 | F94–F97 | 6 个敌意展示名（`/` 只留叶子、Windows 禁用字符、`CON` 设备名、反斜杠盘符、`=` 保留字符、多级目录）+ `fileLeafName` 12 例（300 字节截到 255、`lpt1.log`、空名兜底 `file`、控制字符剔除、幂等）；`engines` 自实现 satisfies：`0.2.2`/`0.3.0-rc.1`/`0.3.0` 接受，`0.2.1-rc.0`/`0.4.0-0`/`0.4.0` 拒绝 |
 | `test/audit-r1.mjs` | 17 | F62–F68 | A1 RLE 帧能被认出且覆盖到末尾；A2 三帧（中间 RLE）扫出三帧；A3 重写 header 后正文帧不丢；A4 扫描不完整时 `rewriteHeader` 抛错；A5 200 MB 炸弹包被拒；A6 失败后 sessions 里无 0 字节文件；A7–A9 ADS / 尾点 / 设备名的记忆条目被拒；A10 保存到不存在的多级目录被拒且不建目录；A11 relocate 后 bili 记 `renamed`；A12 `__proto__` 的 header.id 被拒 |
 | `test/security.mjs` | 199 | F22–F27、F38–F43、F50、F61 | V1 越界条目读包即拒；V2 恶意 `fileName` 被收敛；V3 200 MB / 1026:1 在解压前拒绝；V4 目录外 400 且不建树；V5 非 id 400；V6 不回显路径；V7 `parts` 不符 500；V8 跨源 Origin 与自报 `cross-site` 均 403（非回环地址不再一律拒绝，判据改成同源）；R1 未声明条目拒绝；R4 默认永不落原名；R6 restore 只覆盖已有、`memory=new` 才新建；V12 记住的文件被删后再存必须 409 `missing-target` 且不重建、`recreate=1` 才落地、成功后清 `missing`；V12b 自动保存发现目标消失后自己关掉并带回原路径、不重建；R7 附件条目 64 KB 起就算压缩比（3 MiB 全零 → 500 且对象库零写入）、2001 个附件只写 2000、超 128 MB 截断、正常包不受影响、已存在的不占配额；R8 六处解压单帧 64 MB 上限（900 MB 炸弹抛 `ERR_BUFFER_TOO_LARGE` 而**不是**当成坏帧静默跳过）、打包与体检的全解路径另有 512 MB 累计预算；R9 cwd 是普通文件或不存在的目录 → 400 `bad-workspace` 且不建目录、拒绝时回显包内原路径 + `reason`（`not-directory` / `missing`）+ 本机可用工作区，`ws` 与 `ws\` 落到两个记忆目录且不覆盖原 `MEMORY.md`；R10 打开失败只回通用文案、会话日志用临时文件 + `rename` 原子落盘、`wx` 撞名重试、部分失败时目录不残留 |
 | `test/remote.mjs` | 31 | F85 | 非回环 Host + 同源 Origin 放行（200 / zip）；跨源 Origin 403；非回环无 Origin 且 `cross-site` 403、`same-origin` 放行；`Origin` 与 `Sec-Fetch-Site` 都缺的下载按同源导航放行（浏览器本就不发这两个头）；`deliver=download` 响应是 zip、带 `attachment` 与 `filename*=UTF-8''`、目录里没多出文件；`upload=1` 能打开且临时目录已清；空上传 400；客户端有 `isRemoteHost`、走 `deliver: 'download'`/`upload: '1'`、用 React 渲染的 file input、远程不注册 `session-autosave`、后续步骤重发内存里那份字节不再弹文件框、源码无 `document.` |
@@ -162,7 +167,6 @@
 | F82 | 状态只在成功路径提交 | `commitSource(result, id, source)` 在返回体成型后调用，`writeState(..., { scoped: [id] })` 只覆盖本次键；`handleOpen` 不再用打开前的快照整表写回（那会抹掉导入刚记下的 `stamps`）；`restoreBili` 回读校验失败时删掉刚写的那份（`removed`），让「没写」与磁盘一致 |
 | F83 | `isInside` 解析符号链接 | 两端都走 `realTarget()`（从最深的已存在祖先 realpath 再拼回剩余段）后 `path.relative` 判前缀；root 自己是 junction、dest 是 junction 但仍在 root 内都判是，dest 经 junction 逃出 root 判否 |
 | F84 | 跨工区记忆如实提示 | 包内 slug（`memory/workspaces/<slug>/…` 第一段）与本机 `memoryDirFor(cwd)` 解析出的 slug 不同时，返回体带 `memoryForeign:true` + `memoryForeignSlug`（落点仍由 `memoryDir` 给出）；合并记忆弹窗显示 `memoryForeignNote`（中英各一份），同工区不误报 |
-| `test/audit-r5.mjs` | 66 | F88–F93 | OV-1 copy/relocate 换新 id 后 `paths[newId]` 为空、源包首存 975 B 不变、`saveTarget` 为 `null`；OV-2 `owners` 由 `paths` 推导、撞成一组时记 `shared`；OV-3 别人的包 `staleOf` 报 `foreign-package` 且带出包内 id、自己的包与读不出归属的文件都不误拦；OV-4 覆盖前必有 `.bak`；OV-6 relocate 返回体的 `sessionId` 与 `target` 同源；NEG reuse 快速路仍记住保存目标（合法路径没被误伤） |
 
 | F85 | 非回环地址的远程访问 | Host 不是 `127.0.0.1`/`localhost`/`::1` 时（内网 IP、域名、反代），`requestGate` 的判据从「必须是回环」换成「必须同源」：有 Origin 要求 `parsed.host.toLowerCase() === host`，没有 Origin 只放行浏览器自己的同源导航（`sec-fetch-site` 为 `same-origin` / `none`），`cross-site` 一律拒。三条路由因此在内网可用：①`/api/session.save?deliver=download` 只 `buildPackage` 后直接回 zip，不落盘、不判锁、不写 `stamps`、不留备份，响应带 `content-disposition: attachment` 与 RFC 5987 的 `filename*`（中文标题不乱码）；②`/api/session.open?upload=1` 把 POST 来的字节落成 `os.tmpdir()` 下的临时 `.dsproj`，再走同一套导入流程（校验、体检、冲突判定一条不绕），`finally` 删临时目录，空体 400、超 `MAX_TOTAL_BYTES` 413 `too-large`；③客户端 `isRemoteHost()` 为真时不注册 `session-autosave` 槽位（那个开关写的是服务端机器上的文件，用户既看不到也带不走），保存走 `window.open` 下载，打开用 React 渲染的隐藏 file input + `ref.click()` 上传——组件里仍然不许出现 `document.` |
 | F86 | 打开之后取消归档 | DSH 的归档集合（`workspaceRegistry.archivedSessionIds`）是 `agent/pre-step` gate 读的那一份：会话在里头时文件在、工作区也认，但唤醒会被挡下——用户看到的就是「点了打开没反应」。所以 `importPackage` 成功后调 `unarchiveInDsh(ctx, sessionId)` 把它摘出来，结果放进返回体 `archive`（`{unarchived}` / `{skipped:'no-service'}` / `{error}`）。三条边界：①不用 `inject: ['workspaceRegistry']`——那是必需依赖，宿主没装 workspace 插件时整条插件都起不来，少一个服务只该少一件顺手事；②`unarchiveSession` 本身幂等，没归档就什么都不写，所以不必先查再调，但报告里要把 `unarchived` 说准（没归档时是 `false`）；③取服务或写状态失败只回一个字段，导入本身照常成功——包已经落盘了，归档这件事用户还能手动补。界面在 `unarchived=true` 时于 toast 末尾补一句「已从归档里恢复」 |
@@ -212,8 +216,9 @@ node test/open.mjs
 node test/conflict.mjs
 node test/security.mjs
 node test/pathkey.mjs
-# 或一把梭：二十五套 801 条全绿
-for f in pathkey client dialog smoke open conflict security attach repair open-repair version context bili roundtrip backup-ui audit-r1 audit-r2 audit-r3 audit-r4 audit-r5 ui-openwait dsh-list remote; do node test/$f.mjs || exit 1; done
+node test/audit-r6.mjs
+# 或一把梭：二十六套 813 条全绿
+for f in pathkey client dialog smoke open conflict security attach repair open-repair version context bili roundtrip backup-ui audit-r6 audit-r1 audit-r2 audit-r3 audit-r4 audit-r5 ui-openwait dsh-list remote; do node test/$f.mjs || exit 1; done
 ```
 
 `pathkey.mjs` 只依赖 `index.js` 里的两个纯函数，不建夹具、不写盘，跑起来几十毫秒——**每次升级 DSH 后第一件事就是跑它**，比读官方源码快。
