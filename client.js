@@ -806,6 +806,9 @@ const ZH = {
      */
     function isRemoteHost() {
       try {
+        // DSH Desktop loads the app from dsh-app://app/, where hostname is
+        // 'app' even though the Host runs locally. Treat that scheme as local.
+        if (String(window.location.protocol || '').toLowerCase() === 'dsh-app:') return false;
         const name = String(window.location.hostname || '').toLowerCase();
         if (name === '') return false;
         if (name === 'localhost' || name === '::1' || name === '[::1]') return false;
