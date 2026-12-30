@@ -5,6 +5,19 @@
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-30
+
+### 新增
+
+- **支持 DSH 0.4**。`engines.dsh` 上界从 `<0.4.0-0` 移到 `<0.5.0-0`，并在 `0.4.0-rc.1` 上实测：临时 profile 组合树里有 `session-save`，四条 `/api/session.*` 路由在真实宿主应答，真实 v4 会话 `save` → `open` 往返一致。旧上界会把插件整条 bundle 跳过。
+- **打开会话可挂回工作区**。`/api/session.open` 支持 `workspaceId` 参数；导入成功后经 `workspaceRegistry` 的 `workspace.attachSession(id)` 把会话加进该工作区的 `sessionIds`（没有工作区时按 `resolveByPath(cwd)` / `create(cwd, …)` 补一个），返回体多一个 `workspaceAttach`。DSH 0.4 起不挂工作区的会话不会出现在侧栏；挂载失败不影响导入本身。
+
+### 修复
+
+- **工作区列表兼容 `workspace.json` v3**。0.4 的工作区记录改为 `defaultEnvironmentId` 指向 `tables.environments[<envId>].resources[0].path`，不再有顶层 `path`。`/api/session.workspaces` 现在先按环境资源解析路径，取不到再回落 v2 的 `path` 字段，旧版本形状仍可读。
+- **「打开记忆目录」适配 `remote:desktopFiles`**。0.4 移除了 `session.openWorkspacePath`，定位路径改由 `dsh-api-workspace-files` 的 `desktopFiles.open({ path, action: 'reveal' })` 提供。现在先走 `remote:desktopFiles`，失败再回落旧的 `remote:session.openWorkspacePath`。客户端 `inject` 收窄为 `slots` / `sessions` / `uiWorkspace`，两个 Remote 都用 `ctx.get` 可选读取——0.4 的 Cordis 对未 inject 的服务做属性访问会抛 `without inject`，缺服务时只有按钮不动。
+- **`test/dsh-list.mjs` 自动探测本地 DSH 包路径**：优先 `DSH_CHECKOUT`，其次 npm 全局包，再其次旧桌面依赖目录，不再因为本机迁移了 DSH 安装位置就整条跳过。
+
 ## [0.7.0] - 2026-12-14
 
 ### 新增

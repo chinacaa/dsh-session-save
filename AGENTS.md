@@ -7,9 +7,9 @@
 一个 DSH（DeepSeek Harness）插件：把当前会话另存为单个 `.dsproj` 工程文件，也能反过来从 `.dsproj` 打开会话并切过去。产物与 `dshproj` 命令行工具双向兼容（同一套 `dshproj/1` 包格式）。
 
 - 语言/运行时：纯 ESM（`"type": "module"`），零运行时依赖，只用 `node:` 内置模块；客户端只 `require('react')`。
-- 宿主：DSH `>=0.2.1-rc.1 <0.4.0-0`（`engines.dsh`；0.3.0-rc.1 实测通过，见 `docs/DSH-API-SURFACE.md` §6.5；桌面版 Deepseek Harness Desktop 同为 0.3.0-rc.1、跑的是 `web` profile，同法实测通过，见 §6.7），Cordis `^4.0.1`（peer）。
+- 宿主：DSH `>=0.2.1-rc.1 <0.5.0-0`（`engines.dsh`；0.4.0-rc.1 实测通过，见 `docs/DSH-API-SURFACE.md` §6.8；0.3.0-rc.1 实测通过，见 §6.5；桌面版 Deepseek Harness Desktop 同为 0.3.0-rc.1、跑的是 `web` profile，同法实测通过，见 §6.7），Cordis `^4.0.1`（peer）。
 - 平台：Windows 优先（原生对话框走 `powershell.exe` + WinForms）；macOS 走 `osascript` 的 Finder 面板；Linux/BSD 探 zenity / kdialog / qarma / matedialog。三者都没有时退回网页里的路径输入框。平台相关代码全部隔离在 `dialog/` 下（`index.mjs` 选实现、`shared.mjs` 共用工具、`windows.mjs` / `macos.mjs` / `linux.mjs` 各平台实现），`index.js` 只 import `dialog/index.mjs`，不认识具体实现。
-- 规模：`index.js` ≈4205 行、`client.js` ≈2838 行、二十六套测试共 813 条 ✅（`smoke.mjs` 另有 12 处 throw 检查，只打一行汇总）。逐条覆盖见 `docs/TEST-MATRIX.md`。
+- 规模：`index.js` ≈4294 行、`client.js` ≈2869 行、二十六套测试共 826 条 ✅（`smoke.mjs` 另有 12 处 throw 检查，只打一行汇总）。逐条覆盖见 `docs/TEST-MATRIX.md`。
 
 ## 红线（改之前先看，违反会静默坏掉）
 
@@ -135,7 +135,7 @@ New-Item -ItemType Junction -Path "$env:USERPROFILE\.dsh\profiles\web\node_modul
 
 状态文件 `$DSH_HOME/storages/session-save.json`：`{ paths, lastDir, autosave, stamps, stale, missing, owners, shared }`，按 `sessionId` 索引，形状变了要进 CHANGELOG 并考虑升 MINOR。`owners` / `shared` 是**派生物**，别当第三份真相写：它们由 `ownerIndex(paths, stamps)` 在 `writeState` 落盘前重算（路径键 = `path.resolve` + win32 折小写；同键多 id 取 `stamps.at` 最新者当 holder，其余进 `shared`）。逐会话维护一份反向索引必然漂移——A 把包改存到别处后旧键会永远留在索引里，下一个打开同一路径的会话被一条不存在的占用拦掉。
 
-**Client（`client.js`）** 用 `window.__ModuleLoader__.load({ id:'dsh-session-save', factory(require){...} })`，`exports.inject = ['slots','sessions','uiWorkspace','remote','remote.session']`（点路径表示「取子服务」，官方 `dsh-client-ui-open-in-app` 同写法），注册 5 项：
+**Client（`client.js`）** 用 `window.__ModuleLoader__.load({ id:'dsh-session-save', factory(require){...} })`，`exports.inject = ['slots','sessions','uiWorkspace']`。`remote` 是可选增强，不放进 `inject`：0.4 的 Cordis 对未 inject 的服务属性访问会抛 `cannot get property … without inject`，两个调用点（`client.js:1460` 的 `MemoryNotice.openDir`、`client.js:798` 的 `jumpWhenReady` 之后）都用 `ctx.get('remote:desktopFiles')` / `ctx.get('remote:session')` 并在 `try` 里取，子服务名在 0.4 规范成冒号写法。注册 5 项：
 
 ```
 conversation.session.header.utilities   session-open@39  session-save@40  session-autosave@41  session-save-as@42
@@ -173,7 +173,7 @@ const { mod, routes } = await loadRoutes('../index.js');   // 必须在 makeFixt
 
 - 版本真源是 `package.json` 的 `version`；`0.x` 阶段 MINOR 可带破坏性改动，`PATCH` 只修 bug；四条路由出入参 + 五个插槽座位 + 状态文件字段形状冻结时才升 `1.0.0`。
 - 不随包版本走的三个东西：`dshproj/1`（`FORMAT`）、`dshproj-lock/1`（`LOCK_FORMAT`）、宿主兼容范围（`engines.dsh` 与 peer cordis）。
-- `engines.dsh` 是**真拦截**，不是给人看的：`dsh-app-boot` 用 `semver.satisfies(runtime, range, { includePrerelease: true })` 判定（`lib/index.js:276-283`），预发布版**参与**比较。所以 `>=0.2.1-rc.1 <0.4.0-0` 会挡住 `0.2.1-alpha.5` 及更早，放行 `rc.1`…`rc.5`、`0.2.2-alpha.*`、`0.2.2`、`0.3.0-alpha.*`、`0.3.0-rc.1`、`0.3.0`，挡住 `0.4.0-0` 及之后。**上限必须写成 `<下一个 MINOR>-0`**：`includePrerelease: true` 下 `0.4.0-alpha.1 < 0.4.0`，写 `<0.4.0` 会把 0.4.0 的预发布全放进来，等于没上限（同一坑在 `<0.3.0>` 上已经是老账）。一旦写了 `engines.dsh`，`peerDependencies` 里的 `@deepseek-ai/dsh*` 就**完全不参与判定**（`unmetRequirements` 只走一条分支）。
+- `engines.dsh` 是**真拦截**，不是给人看的：`dsh-app-boot` 用 `semver.satisfies(runtime, range, { includePrerelease: true })` 判定（`lib/index.js:276-283`），预发布版**参与**比较。所以 `>=0.2.1-rc.1 <0.5.0-0` 会挡住 `0.2.1-alpha.5` 及更早，放行 `rc.1`…`rc.5`、`0.2.2-alpha.*`、`0.2.2`、`0.3.0-alpha.*`、`0.3.0-rc.1`、`0.3.0`、`0.4.0-alpha.*`、`0.4.0-rc.1`、`0.4.0`，挡住 `0.5.0-0` 及之后。**上限必须写成 `<下一个 MINOR>-0`**：`includePrerelease: true` 下 `0.5.0-alpha.1 < 0.5.0`，写 `<0.5.0` 会把 0.5.0 的预发布全放进来，等于没上限（同一坑在 `<0.3.0>`、`<0.4.0>` 上已经是老账）。一旦写了 `engines.dsh`，`peerDependencies` 里的 `@deepseek-ai/dsh*` 就**完全不参与判定**（`unmetRequirements` 只走一条分支）。
 - **`engines.dsh` 的范围只能从接口倒推，不许跟着「最新版」走**。三件事分开：
 
   **下限怎么定**：逐条列出插件真正用到的宿主接口（四个插槽座位名、`ctx.on('session/event')`、`ctx.get('connection')`、`ctx.effect`、四条 `/api/session.*` 路由依赖的 `connection` 形状、会话文件格式版本、附件对象库路径），对每个接口找到它**第一次存在**的 dsh 版本，取其中最晚的那个当下限。对照表在 `docs/DSH-API-SURFACE.md` §7；查不到的接口必须标 `UNKNOWN`，不许估一个看起来合理的版本号填上。
@@ -182,9 +182,9 @@ const { mod, routes } = await loadRoutes('../index.js');   // 必须在 makeFixt
 
   **上限怎么处理**：`>=x` 这种开口写法，只在「下限之后每一个已发布的版本都实测过」时才成立。dsh 发新版后，新版**不在范围内是正常的**；把范围改到新版是那次实测的结论，不是发版当天的默认动作。新版改了你用的接口，正确做法是改代码适配，然后在新旧两版上都跑一遍，而不是把旧版从范围里删掉。
 
-  **上限卡在 MINOR 边界**：`0.x` 阶段 MINOR 可带破坏性改动（本节第一条），所以范围必须闭合到当前 MINOR —— 现在实测过 0.2 与 0.3 两条 MINOR，上界写 `<0.4.0-0`。写成 `<0.3.0` 挡不住 `0.3.0-alpha.1` 与 `0.3.0-rc.1`，写成 `<0.4.0` 同理挡不住 `0.4.0-rc.1`，都等于没有上限；三档写法的实测判定表在 `docs/DSH-API-SURFACE.md` §7.5。
+  **上限卡在 MINOR 边界**：`0.x` 阶段 MINOR 可带破坏性改动（本节第一条），所以范围必须闭合到当前 MINOR —— 现在实测过 0.2、0.3、0.4 三条 MINOR，上界写 `<0.5.0-0`。写成 `<0.3.0` 挡不住 `0.3.0-alpha.1` 与 `0.3.0-rc.1`，写成 `<0.4.0` 同理挡不住 `0.4.0-rc.1`，写成 `<0.5.0` 挡不住 `0.5.0-alpha.1`，都等于没有上限；各档写法的实测判定表在 `docs/DSH-API-SURFACE.md` §7.5。
 
-  当前 `engines.dsh = ">=0.2.1-rc.1 <0.4.0-0"`（2026-12-13 在 `0.3.0-rc.1` 上实测通过：`dsh --dump-config` 进组合树、四条路由在真实宿主应答、真实 v4 会话往返一致，记录在 `docs/DSH-API-SURFACE.md` §6.5 / §6.6）：**下限**的唯一硬依据是 hero 座位（`0.2.1-rc.1` 才有，`0.2.0-rc.1` 里 `conversation.hero.options` 计数为 0），其余接口的首次可用版本尚未逐条回溯，`§7` 里标 `UNKNOWN` 的就是还没回溯的项；**上限**的依据是 semver 语义（`0.x` 的 MINOR 可能破坏），不是「0.3.0 已知会破坏」。
+  当前 `engines.dsh = ">=0.2.1-rc.1 <0.5.0-0"`（2026-12-29 在 `0.4.0-rc.1` 上实测通过：插件进组合树、四条路由在真实宿主应答、真实 v4 会话 `save` → `open` 往返一致、`workspaceId` 挂回工作区，记录在 `docs/DSH-API-SURFACE.md` §6.8；0.3.0-rc.1 的上一轮记录在 §6.5 / §6.6）：**下限**的唯一硬依据是 hero 座位（`0.2.1-rc.1` 才有，`0.2.0-rc.1` 里 `conversation.hero.options` 计数为 0），其余接口的首次可用版本尚未逐条回溯，`§7` 里标 `UNKNOWN` 的就是还没回溯的项；**上限**的依据是 semver 语义（`0.x` 的 MINOR 可能破坏），不是「0.4.0 已知会破坏」。
 
 - **别在主干里写按 DSH 版本分流的分支，也别指望 patch 层能按版本分流**。patch（`cordis.patch.yml`）只能 `insert` 或按 `id` 覆盖字段；`!!js` 表达式的作用域是 `with (ctx)`，只拿得到 Cordis 服务，拿不到版本号，DSH 也不提供版本服务（`ProfileContext` 无 `version`）。真要给旧版留后门只有两条路：主干暴露 `config` 开关由 patch 覆盖，或用 `disabled: !!js ...` 做**能力探测**（某服务在不在）。当前**没有任何需要这么做的项**——理由与逐包对照见 `docs/DSH-API-SURFACE.md` §6.2/§6.3。
 - 发版三步，**推 tag 就够了**：
@@ -215,7 +215,7 @@ const { mod, routes } = await loadRoutes('../index.js');   // 必须在 makeFixt
 三条硬规矩：
 
 1. **别在文档里复述代码**。默认文件名规则的真源是 `index.js` 的 `suggestPath()`、上限常量在 `index.js` 顶部；文档只说结论和例子，不抄正则、不抄常量值。抄了就会在下次改代码时变成谎言。
-2. **数字必须当场能验**。文档里出现"13 条红线""813 条 ✅""96 条 F 编号""≈4205 行"这类计数时，要能用一条命令复现（见「改完之后」）。改完顺手核一遍，别让读者去发现数字过期。
+2. **数字必须当场能验**。文档里出现"13 条红线""826 条 ✅""96 条 F 编号""≈4294 行"这类计数时，要能用一条命令复现（见「改完之后」）。改完顺手核一遍，别让读者去发现数字过期。
 3. **中英必须同一次改完**。`README.md` 与 `README.en.md` 是同一份文档的两种语言：小标题顺序、表格列、示例文件名一一对应。只改一份等于给另一半读者发过期信息。
 
 还有两条不写在文档里的东西：进度和计划（放 issue / PR / 提交信息，不写进 README 的"路线图"）、本机路径与个人环境（`C:\Users\...`、profile 名、私有 registry）——后者写进文档等于把私有环境当契约。
@@ -297,7 +297,7 @@ grep -o '—' README.en.md | wc -l        # 英文 em dash，超过 45 同理
    wc -l index.js client.js                                  # 对应 AGENTS.md「规模」
    awk '/^## 红线/,/^## 目录/' AGENTS.md | grep -c '^[0-9]\+\. \*\*'   # 红线条数（必须限在红线节内：本文别处也有编号列表）
    grep -oE 'F[0-9]+' docs/TEST-MATRIX.md | sort -u | wc -l  # 功能面条数
-   for f in pathkey client dialog smoke open conflict security attach repair open-repair version locales context bili roundtrip backup-ui audit-r1 audit-r2 audit-r3 audit-r4 audit-r5 audit-r6 ui-openwait dsh-list remote archive; do node test/$f.mjs | grep -c '✅' ; done   # 二十六行相加 = 813
+   for f in pathkey client dialog smoke open conflict security attach repair open-repair version locales context bili roundtrip backup-ui audit-r1 audit-r2 audit-r3 audit-r4 audit-r5 audit-r6 ui-openwait dsh-list remote archive; do node test/$f.mjs | grep -c '✅' ; done   # 二十六行相加 = 826
    ```
 
 6. 确认测试没有留下垃圾：跑完 `git status` 应为只有你改的源文件，`os.tmpdir()` 下不该残留 `dshss-fx-*` / `dshss-sec-*` 目录（`autoCleanup` 会删，残留说明收尾路径漏了信号处理）。

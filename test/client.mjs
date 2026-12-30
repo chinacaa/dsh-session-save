@@ -115,19 +115,19 @@ const mod = loaded.module;
 assert.ok(mod && typeof mod.apply === 'function', 'apply 缺失');
 assert.deepEqual(
   mod.inject,
-  ['slots', 'sessions', 'uiWorkspace', 'remote', 'remote.session'],
-  'inject 声明',
+  ['slots', 'sessions', 'uiWorkspace'],
+  'inject 声明（remote 命名空间以可选服务 ctx.get 取）',
 );
 
-// 「打开记忆目录」必须走 Session Remote 的 openWorkspacePath。
-// DSH 的 UiWorkspace 没有 openPath 方法（只有 openSession / openWorkspace /
-// forkSession / connectWorkspace / startSession / archiveSession /
-// unarchiveSession / pinSession / unpinSession / pickDirectory /
-// listDirectory / createDirectory），早先那行
-// `typeof host?.uiWorkspace?.openPath === 'function'` 恒为假，按钮点了没有反应。
+// 「打开记忆目录」在 0.4.0 起走 workspace-files 的 desktopFiles.open（remote:desktopFiles），
+// 旧宿主回退 remote.session.openWorkspacePath。两者都用可选服务取：取不到时按钮不动，
+// 但整条插件照常装配。UiWorkspace 从来没有 openPath，别用。
 assert.equal(/uiWorkspace\s*\??\.\s*openPath/.test(source), false, '不得调用不存在的 uiWorkspace.openPath');
-assert.ok(source.includes('openWorkspacePath'), '打开目录应走 remote.session.openWorkspacePath');
+assert.ok(source.includes("get?.('remote:desktopFiles')"), '0.4.0 应优先走 remote:desktopFiles');
+assert.ok(source.includes("get?.('remote.session')"), '旧宿主应回退 remote.session');
+assert.ok(source.includes('openWorkspacePath'), '旧宿主回退必须保留 openWorkspacePath');
 assert.ok(source.includes("action: 'reveal'"), '打开目录应用 reveal（交给文件管理器而非默认应用）');
+assert.equal(mod.inject.includes('remote'), false, '不得把 remote 命名空间写进 inject（0.4.0 关联注入会整条起不来）');
 
 const registered = [];
 const injected = [];

@@ -254,11 +254,14 @@ const accepted = (version) => {
 
 if (!accepted('0.3.0-rc.1')) throw new Error(`engines.dsh = "${range}" 不接受 0.3.0-rc.1`);
 if (!accepted('0.3.0')) throw new Error(`engines.dsh = "${range}" 不接受 0.3.0`);
+if (!accepted('0.4.0-rc.1')) throw new Error(`engines.dsh = "${range}" 不接受 0.4.0-rc.1`);
+if (!accepted('0.4.0')) throw new Error(`engines.dsh = "${range}" 不接受 0.4.0`);
 if (!accepted('0.2.2')) throw new Error(`engines.dsh = "${range}" 不接受 0.2.2（旧宿主不该被踢掉）`);
-if (accepted('0.4.0-0')) throw new Error(`engines.dsh = "${range}" 上界没卡住 0.4.0-0（升 MINOR 可能破坏）`);
+if (accepted('0.5.0-0')) throw new Error(`engines.dsh = "${range}" 上界没卡住 0.5.0-0（升 MINOR 可能破坏）`);
+if (accepted('0.5.0')) throw new Error(`engines.dsh = "${range}" 上界没卡住 0.5.0（升 MINOR 可能破坏）`);
 if (accepted('0.2.1-rc.0')) throw new Error(`engines.dsh = "${range}" 下限放得太低：0.2.1-rc.0 没有 hero 座位`);
 if (accepted('0.2.0')) throw new Error(`engines.dsh = "${range}" 不应接受 0.2.0`);
-console.log(`✅ engines.dsh = "${range}" · 接受 0.2.2 / 0.3.0-rc.1 / 0.3.0，挡住 0.2.1-rc.0 与 0.4.0-0`);
+console.log(`✅ engines.dsh = "${range}" · 接受 0.2.2 / 0.3.0 / 0.4.0-rc.1 / 0.4.0，挡住 0.2.1-rc.0 与 0.5.0-0`);
 
 if (stateBackup === undefined) fs.rmSync(stateFile, { force: true });
 else fs.writeFileSync(stateFile, stateBackup);

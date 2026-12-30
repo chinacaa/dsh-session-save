@@ -9,7 +9,18 @@ import { pathToFileURL, fileURLToPath } from 'node:url';
 import { makeFixture, autoCleanup } from './fixture.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const DSH = process.env.DSH_CHECKOUT ?? 'C:/Users/aa/AppData/Roaming/dsh-tauri/dependencies/dsh';
+// 优先环境变量；否则在当前机器可能装 DSH 的两个位置里挑一个存在的（npm 全局 → 旧桌面依赖目录）。
+const DSH =
+  process.env.DSH_CHECKOUT ??
+  [
+    'C:/Users/aa/AppData/Roaming/npm/node_modules/@deepseek-ai/dsh',
+    'C:/Users/aa/AppData/Roaming/dsh-tauri/dependencies/dsh',
+  ].find(
+    (dir) =>
+      fs.existsSync(path.join(dir, 'node_modules/@deepseek-ai/dsh-session-persistence-jsonl/lib/index.js')) &&
+      fs.existsSync(path.join(dir, 'node_modules/@deepseek-ai/cordis/lib/index.js')),
+  ) ??
+  'C:/Users/aa/AppData/Roaming/npm/node_modules/@deepseek-ai/dsh';
 const persistenceEntry = path.join(DSH, 'node_modules/@deepseek-ai/dsh-session-persistence-jsonl/lib/index.js');
 const cordisEntry = path.join(DSH, 'node_modules/@deepseek-ai/cordis/lib/index.js');
 

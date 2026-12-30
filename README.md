@@ -371,9 +371,10 @@ New-Item -ItemType Junction -Path "$env:USERPROFILE\.dsh\profiles\web\node_modul
 | 0.3.0 | `>=0.2.1-rc.1` | 没有上界；起包内带附件对象 |
 | 0.4.0 | `>=0.2.1-rc.1 <0.3.0-0` | 补上界 |
 | 0.4.1 | `>=0.2.1-rc.1 <0.3.0-0` | 同上 |
-| 0.7.0 及以后（主干） | `>=0.2.1-rc.1 <0.4.0-0` | 0.3.0 起实测通过后挪到下一个 MINOR |
+| 0.7.0 | `>=0.2.1-rc.1 <0.4.0-0` | 0.3.0 起实测通过后挪到下一个 MINOR |
+| 主干（未发版） | `>=0.2.1-rc.1 <0.5.0-0` | 0.4.0-rc.1 实测通过后挪到下一个 MINOR |
 
-下界四个版本一致，因为 0.3.0 起依赖的附件对象库布局（`attachments/v1` 与 `objects`/`file-objects` 分片）在 `@deepseek-ai/dsh-attachment-local@0.2.1-rc.1` 里就已经存在（实测该包内命中 10 处），没有把下界推高。**上界是 0.4.0 才补的**：更早的版本在 dsh 0.3.x 上不会被 `engines` 挡住，装了也不报错，但那些接口还在不在没人验过。0.6.1 及更早的上界是 `<0.3.0-0`，在 dsh 0.3.0 上会被整条 bundle 跳过——装了就静默消失，这也是 0.7.0 把上界挪到 `<0.4.0-0` 的原因（在 `0.3.0-rc.1` 上实测过：插件能进组合树、四条路由在真实宿主应答、真实 v4 会话往返一致）。
+下界四个版本一致，因为 0.3.0 起依赖的附件对象库布局（`attachments/v1` 与 `objects`/`file-objects` 分片）在 `@deepseek-ai/dsh-attachment-local@0.2.1-rc.1` 里就已经存在（实测该包内命中 10 处），没有把下界推高。**上界是 0.4.0 才补的**：更早的版本在 dsh 0.3.x 上不会被 `engines` 挡住，装了也不报错，但那些接口还在不在没人验过。0.6.1 及更早的上界是 `<0.3.0-0`，在 dsh 0.3.0 上会被整条 bundle 跳过——装了就静默消失，这也是 0.7.0 把上界挪到 `<0.4.0-0` 的原因（在 `0.3.0-rc.1` 上实测过：插件能进组合树、四条路由在真实宿主应答、真实 v4 会话往返一致）。主干已适配 DSH 0.4：工作区列表兼容 `workspace.json` v3 的 `environments` 资源路径，打开会话后可经 `workspaceId` 把会话挂回工作区，新宿主上「打开记忆目录」改走 `remote:desktopFiles`，并保留旧宿主的回落路径；已在 `0.4.0-rc.1` 上实测（§6.8），上界随之挪到 `<0.5.0-0`。
 
 桌面版（Deepseek Harness Desktop）跑的是同一套 `0.3.0-rc.1` 运行时与同一个 `web` profile，封在安装目录的 `core.asar` 里，所以 `0.7.0` 起在桌面上同样装载；`0.6.1` 及更早在桌面版里被整条 bundle 跳过，界面上就是没有按钮。桌面壳另外注入一层 HMR（盯着插件源码目录）并给 `/api/*` 挂 launch-token 门（不带 cookie 一律 401），复核方法见 `docs/DSH-API-SURFACE.md` §6.7。
 
@@ -456,14 +457,14 @@ node test/pathkey.mjs             # 路径键：与 DSH 官方的目录名算法
 ```bash
 git clone https://github.com/chinacaa/dsh-session-save
 cd dsh-session-save
-node test/pathkey.mjs          # 先确认基线是绿的，十二套逐个跑见 AGENTS.md
+node test/pathkey.mjs          # 先确认基线是绿的，二十六套逐个跑见 AGENTS.md
 ```
 
 - **零运行时依赖是硬约束**：不要往 `dependencies` 里加东西，客户端只许 `require('react')`。
 - 改了行为 → 在 `CHANGELOG.md` 的 `[Unreleased]` 加一条；改了断言或功能点 → 同步 `docs/TEST-MATRIX.md`。
 - 改了文案 → 中文 README、英文 README、`locales/*.json` 一起改，`node scripts/check-locales.mjs` 会查漏。
 - commit message 用中文，一句话说清改了什么；一个 PR 只做一件事。
-- 提交前跑 `node --check index.js client.js` 和全部十二套测试。红色的 PR 不看。
+- 提交前跑 `node --check index.js client.js` 和全部二十六套测试。红色的 PR 不看。
 
 ### 加一门语言
 
@@ -489,7 +490,7 @@ node test/pathkey.mjs          # 先确认基线是绿的，十二套逐个跑�
 - 跨机锁只按 15 分钟时间窗判断，不是实时心跳：另一台机器刚写完但没来得及清锁，最多挡 15 分钟。
 - 单机多实例共用一个 `DSH_HOME` 时，`storages/session-save.json` 会被后写的覆盖，但每个会话记住的路径仍各自独立。
 - 一个 `.dsproj` 同一时间只归一个会话。导入或保存时发现它已经是**另一个**会话的保存目标，会返回「这个包属于另一个会话」，让你选「另存到别处」或「仍要覆盖」；后者一定先留一份 `.bak-<ts>`。副本（`conflictResolved` 为 `copy` / `relocate`）不继承源包路径，所以从副本保存永远不会写回原件。
-- 「打开到哪个工作区」的列表来自 `storages/workspace.json`；全新机器上该文件不存在，列表为空，只能走「选其他目录…」。
+- 「打开到哪个工作区」的列表来自 `storages/workspace.json`：≤0.3 直接读 `tables.workspaces[].path`，0.4 的 v3 经 `defaultEnvironmentId` 到 `tables.environments[].resources[0].path` 取目录；全新机器上该文件不存在，列表为空，只能走「选其他目录…」。
 - 空会话页面的「打开」按钮只出现在还没有消息的新会话上；进入对话后要打开别的工程，用标题栏那个 📁。
 - 默认不打包工作区记忆；带了记忆的包打开后默认落副本，要用户显式点「合并记忆」/「合并并新建」才会被 DSH 读到（见上一节）。
 - 非回环地址上只做同源校验，没有账号体系：内网、反向代理后方可以用，别直接挂到公网。远程模式下保存＝浏览器下载、打开＝浏览器上传，另存为与自动保存不显示。

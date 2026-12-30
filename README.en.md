@@ -325,9 +325,10 @@ Host range each release actually declared (verify with `npm view dsh-session-sav
 | 0.3.0 | `>=0.2.1-rc.1` | no upper bound; first release that packs attachments |
 | 0.4.0 | `>=0.2.1-rc.1 <0.3.0-0` | upper bound added |
 | 0.4.1 | `>=0.2.1-rc.1 <0.3.0-0` | same |
-| 0.7.0 and later (trunk) | `>=0.2.1-rc.1 <0.4.0-0` | moved to the next MINOR after 0.3.0 was verified |
+| 0.7.0 | `>=0.2.1-rc.1 <0.4.0-0` | moved to the next MINOR after 0.3.0 was verified |
+| trunk (unreleased) | `>=0.2.1-rc.1 <0.5.0-0` | moved to the next MINOR after 0.4.0-rc.1 was verified |
 
-The lower bound never moved: the attachment object layout that 0.3.0 depends on (`attachments/v1` with `objects`/`file-objects` shards) already exists in `@deepseek-ai/dsh-attachment-local@0.2.1-rc.1` (10 hits in that package), so it did not raise the floor. **The upper bound only arrived in 0.4.0** — earlier versions are not blocked by `engines` on dsh 0.3.x and will not error, but nobody has checked whether the APIs they use still exist. 0.6.1 and earlier declared `<0.3.0-0`, so on dsh 0.3.0 the whole bundle is skipped and the plugin disappears silently; 0.7.0 moves the bound to `<0.4.0-0` after verifying it on `0.3.0-rc.1` (plugin enters the composed tree, all four routes answer on a real host, a real v4 session round-trips).
+The lower bound never moved: the attachment object layout that 0.3.0 depends on (`attachments/v1` with `objects`/`file-objects` shards) already exists in `@deepseek-ai/dsh-attachment-local@0.2.1-rc.1` (10 hits in that package), so it did not raise the floor. **The upper bound only arrived in 0.4.0** — earlier versions are not blocked by `engines` on dsh 0.3.x and will not error, but nobody has checked whether the APIs they use still exist. 0.6.1 and earlier declared `<0.3.0-0`, so on dsh 0.3.0 the whole bundle is skipped and the plugin disappears silently; 0.7.0 moves the bound to `<0.4.0-0` after verifying it on `0.3.0-rc.1` (plugin enters the composed tree, all four routes answer on a real host, a real v4 session round-trips). The trunk now adapts to DSH 0.4: the workspace list understands `workspace.json` v3 (`environments` resource paths), opening a session can attach it to a workspace via `workspaceId`, "open memory directory" uses `remote:desktopFiles` with a fallback for older hosts, and the upper bound moved to `<0.5.0-0` after testing on `0.4.0-rc.1` (§6.8).
 
 The desktop build (Deepseek Harness Desktop) runs the same `0.3.0-rc.1` runtime and the same `web` profile, sealed in the installation's `core.asar`, so 0.7.0 and later load there too; 0.6.1 and earlier were skipped as a whole bundle in the desktop build, which left no buttons in the UI. The shell additionally injects an HMR layer over the plugin source directory and puts a launch-token fence on `/api/*` (no cookie, 401); see `docs/DSH-API-SURFACE.md` §6.7 for the check.
 
@@ -408,14 +409,14 @@ Include these five things, otherwise we mostly go back and forth:
 ```bash
 git clone https://github.com/chinacaa/dsh-session-save
 cd dsh-session-save
-node test/pathkey.mjs          # make sure the baseline is green; all twelve suites are listed in AGENTS.md
+node test/pathkey.mjs          # make sure the baseline is green; all twenty-six suites are listed in AGENTS.md
 ```
 
 - **Zero runtime dependencies is a hard rule**: do not add anything to `dependencies`, and the client may only `require('react')`.
 - Behaviour changed → add a line to `[Unreleased]` in `CHANGELOG.md`; an assertion or a feature point changed → update `docs/TEST-MATRIX.md` too.
 - Copy changed → update the Chinese README, the English README, and `locales/*.json` together; `node scripts/check-locales.mjs` catches the misses.
 - Write commit messages in Chinese, one sentence about what changed; one PR, one thing.
-- Before pushing, run `node --check index.js client.js` and all twelve test suites. A red PR is not reviewed.
+- Before pushing, run `node --check index.js client.js` and all twenty-six test suites. A red PR is not reviewed.
 
 ### Adding a language
 
@@ -441,10 +442,10 @@ Details in [`locales/README.md`](locales/README.md).
 - The cross-machine lock is a 15-minute window, not a heartbeat: a just-finished foreign writer can block you for up to 15 minutes.
 - Two instances sharing one `DSH_HOME` overwrite `storages/session-save.json` last-write-wins, though each session keeps its own remembered path.
 - A `.dsproj` belongs to one session at a time. On import or save, if the file is already another session's save target you get "this file belongs to another session" and must choose "save elsewhere" or "overwrite anyway"; the latter always leaves a `.bak-<ts>` first. Copies (`conflictResolved` = `copy` / `relocate`) never inherit the source package path, so saving from a copy can not write back into the original.
-- The "which workspace" list comes from `storages/workspace.json`; a fresh machine has none, so use "choose another folder…".
+- The "which workspace" list comes from `storages/workspace.json`: through 0.3 it reads `tables.workspaces[].path` directly; 0.4's v3 resolves `defaultEnvironmentId` to `tables.environments[].resources[0].path`. A fresh machine has none, so use "choose another folder…".
 - The hero "Open" button only shows on a session with no messages yet; inside a conversation use the header 📁.
 - Memory is not packaged by default; a package that carries it still lands copies on import until the user explicitly picks Merge memory / Merge and create (see above).
-- Loopback only: reaching this DSH through a reverse proxy or from another machine's browser gets the four session routes a 403, by design.
+- Non-loopback hosts use a same-origin check instead of loopback: an Origin must match the Host, and requests without Origin must carry `sec-fetch-site: same-origin` or `none` (`cross-site` gets 403). Remote mode saves by browser download and opens by browser upload; the native save dialog and autosave are hidden.
 
 ## License
 

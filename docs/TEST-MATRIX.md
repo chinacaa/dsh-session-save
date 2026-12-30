@@ -2,7 +2,7 @@
 
 本文从代码反推功能面（`index.js` 四条路由 + `client.js` 五个插槽项），逐条列出可观测行为、期望结果，以及由哪套测试覆盖。测试分两层：
 
-- **二十六套自动化回归**（`test/*.mjs`）：`node test/<name>.mjs` 单独可跑，共 813 条用例（`grep -c '✅'` 逐行相加的实测值）。`smoke.mjs` 用 `throw` 断言、只在末尾打一行汇总，表里按 1 计（实际 12 处检查）。
+- **二十六套自动化回归**（`test/*.mjs`）：`node test/<name>.mjs` 单独可跑，共 826 条用例（`grep -c '✅'` 逐行相加的实测值）。`smoke.mjs` 用 `throw` 断言、只在末尾打一行汇总，表里按 1 计（实际 12 处检查）。
 - **审计验收脚本**（未随仓库分发）：针对历史漏洞的复现/防回归，判据写在下表里，可照着重写。
 
 所有套件都通过 `test/fixture.mjs` 自建临时 `DSH_HOME`（`os.tmpdir()` 下），跑完自删——**不读也不改真实 `~/.dsh`**，所以在任何机器、任何数据状态下结果一致。功能面的 F 编号是本文与 `test/*.mjs` 注释共同引用的锚点，改动功能时两边一起改。
@@ -67,7 +67,7 @@
 
 | ID | 功能 | 期望 |
 | --- | --- | --- |
-| F33 | 列出工作区 | 读 `$DSH_HOME/storages/workspace.json` 的 `tables.workspaces`，返回 `{id,title,path,exists}`，按标题排序；文件缺失 → `[]` |
+| F33 | 列出工作区 | 读 `$DSH_HOME/storages/workspace.json` 的工作区表：v2 直接取 `tables.workspaces[<id>].path`；0.4 的 v3 先经 `tables.workspaces[<id>].defaultEnvironmentId` 找到 `tables.environments[<envId>].resources[0].path`，取不到再回落 `value.path`。返回 `{id,title,path,exists}`，按标题排序；文件缺失 → `[]` |
 
 ### F. 客户端（`client.js`）
 
@@ -93,13 +93,13 @@
 | F46 | 中文路径 | `.ps1` 带 BOM；结果经 `-ResultFile` 以 UTF-8 回传，stdout 只兜底 |
 | F47 | 平台隔离 | `dialog/index.mjs` 按「依赖在不在」选实现（不看系统版本号）：缺 `SystemRoot`、`powershell.exe` 不存在 → 返回 `null`，调用方降级到网页里的路径输入框；Windows 且解释器在 → 加载 `dialog/windows.mjs`。缓存键是 `platform`，假平台的「不可用」结论不会漏给真实平台 |
 | F48 | 非 Windows 原生面板 | macOS 走 `osascript` 的 `choose file name` / `choose file`（`POSIX file` 包 alias、`POSIX path of` 转回 `/Users/...`、文件名冒号换 `-`、双引号转义、取消按 `-128` 判）；Linux/BSD 按 zenity → kdialog → qarma → matedialog 探测，GTK 系与 KDE 系各用一套开关，一个都没装（无头/容器）→ 降级。三平台统一补 `.dsproj` 扩展名、统一 `RESULT:` 单行契约 |
-| F49 | 打开记忆目录 | `MemoryNotice` 走 `remote.session.openWorkspacePath({ path, action: 'reveal' })`，`inject` 里声明 `remote` 与 `remote.session`。**不得**调 `uiWorkspace.openPath`——DSH 的 `uiWorkspace` 没有这个方法，`typeof … === 'function'` 恒假，按钮点了没反应且不报错。目录只能用 `reveal`（省略 `action` 是「用默认应用打开」，对目录会失败） |
+| F49 | 打开记忆目录 | `MemoryNotice` 优先走 `host.get('remote:desktopFiles') ?? host.remote.desktopFiles` 的 `open({ path, action: 'reveal' })`（0.4 的 Host 服务名是 `desktopFiles`，由 `dsh-api-workspace-files` 提供），失败再试旧的 `remote:session.openWorkspacePath({ path, action: 'reveal' })`。`inject` 只保留 `['slots','sessions','uiWorkspace']`，两个 remote 都用 `ctx.get` / 可选链读取，缺了不影响插件加载。**不得**调 `uiWorkspace.openPath`——DSH 的 `uiWorkspace` 没有这个方法，`typeof … === 'function'` 恒假，按钮点了没反应且不报错。目录只能用 `reveal`（省略 `action` 是「用默认应用打开」，对目录会失败） |
 | F50 | 保存前确认目标还在 | 保存的目标是「那个路径上的那个文件」，不是「那个路径」。①手动保存：走「记住的路径」（`reusedRemembered`）且没带 `recreate=1` 时先 `fs.existsSync(target)`，不在就返回 `409 {status:'missing-target', path, name, dir, suggested}`，**一个字节都不写**；写盘阶段抛 `ENOENT` 也归到这个状态而不是 500。②自动保存：`autosaveOnce` 在 `lockBlocks` 之后、`staleOf` 之前先查目标在不在，不在就 `delete state.autosave[id]` + 记 `state.missing[id] = {path, detectedAt}` 后直接返回；`catch` 里的 `ENOENT` / 「目标目录不存在」同样走这条熔断。③打包写入一律 `writeAtomic(..., { createDir: false })`，目录不存在抛「目标目录不存在」，不再 `mkdir -p` 顺手把目录和文件一起造出来。④`missing` 在打开成功、保存成功、自动保存成功后清掉 |
 | F51 | 附件随包带走与回填 | 会话日志只存 `sha256:` 引用，图片/文件字节在 `DSH_HOME/attachments/v1/{objects,file-objects}/<前2>/<sha64>` 的独立对象库——只导日志的包换机打开必然 `ATTACHMENT_NOT_FOUND`，且重试不自愈。①打包：`attachmentRefs(buf)` 从解压后的日志文本抓 `attachmentId` / `fileId` 的 `sha256:` 引用（正则容忍 JSON 内嵌时被转义的引号），逐条去对象库读，**读出来重算哈希对不上就不带**，条目名 `attachments/<objects\|files>/<前2>/<sha256>`；本机没有的记进 `manifest.attachments.missing` 并写进 `SUMMARY.md`；`options.includeAttachments === false` 可关。②回填：`restoreAttachments(entries)` 三道校验——条目名匹配 `ATTACH_ENTRY_RE`、分片目录必须等于哈希前两位、`cryptoHash(data) === sha`，任一不成立计 `rejected` 跳过；目标已存在计 `skipped`（内容寻址幂等）；落盘映射 `objects → objects`、`files → file-objects`。③`ENTRY_ALLOW` 与 `CONTENT_ENTRY` 放行 `attachments/` 前缀，`verifyPackage` 仍要求这些条目在 `parts` 里声明。④导入返回值新增 `attachmentsWritten` / `attachmentsSkipped` / `attachmentsRejected` |
 | F94 | 文件附件的展示名别名 | DSH 0.3.0 起 file 附件的字节在 `attachments/v1/file-objects/<2>/<sha>`，读取走 `attachments/v1/files/<2>/<sha>/<name>`。导入时除回填字节外，还要从会话日志的 `attachmentId` / `fileId` 取展示名，在 `files/<2>/<sha>/<name>` 建别名（硬链接优先，跨卷退回复制；已存在跳过），返回值带 `aliased` 计数。别名建不出来不影响导入本身 |
 | F95 | 外名规则 `fileLeafName` | `/` 与 `\` 一律当分隔符只留叶子；控制字符剔除；`<>:"\|?*` 换 `_`；`CON`/`PRN`/`AUX`/`NUL`/`COM1-9`/`LPT1-9`（含带扩展名）加 `_` 前缀；按 UTF-8 字节截到 255 且不切坏多字节字符；空名、`.`、`..`、纯空格兜底 `file`；幂等 |
 | F96 | 别名只从日志推，不信包 | 展示名只来自解压后的会话日志（`collectFileNames` 认 `sha256:<64>` 且该对象带非空 `name`）；日志解不出来时别名表为空、导入照常完成；包内不额外携带名字表，避免打包方自证 |
-| F97 | 宿主范围覆盖 0.3.0 | `engines.dsh` 上界 `<0.4.0-0`；在 `0.3.0-rc.1` 上实测：`dsh --dump-config --profile web` 组合树里有 `session-save`、四条路由在真实宿主应答（`workspaces` 200、`save` 缺参 400、`open` 取消 200）、真实 v4 会话打包与导入往返一致。`audit-r6.mjs` 用自实现的 `satisfies` 钉住接受/拒绝边界 |
+| F97 | 宿主范围覆盖 0.4.0 | `engines.dsh` 上界 `<0.5.0-0`；在 `0.4.0-rc.1` 上实测（见 `docs/DSH-API-SURFACE.md` §6.8）：真实宿主加载插件、四条路由应答、v4 会话 `save` → `open` 往返一致、`workspaceId` 经 `workspaceRegistry.attachSession` 把会话挂回工作区。`audit-r6.mjs` 用自实现的 `satisfies` 钉住边界：`0.2.2` / `0.3.0-rc.1` / `0.3.0` / `0.4.0-rc.1` / `0.4.0` 接受，`0.2.1-rc.0` / `0.5.0-0` / `0.5.0` 拒绝。更早的 0.2 / 0.3 轮次见 `docs/DSH-API-SURFACE.md` §6.4–§6.6 |
 
 ## 二、测试矩阵（用例 → 期望 → 覆盖）
 
@@ -109,15 +109,15 @@
 | --- | --- | --- | --- |
 | `test/pathkey.mjs` | 35 | F13（`findSessionFile` 的目录派生）、F21 | `projectKey`/`encodeSegment` 与官方 rc.4 逐字一致：16 档 cwd 与内置 oracle 全等（含尾部分隔符不剪 `-`、根路径 `--root--`、emoji 拆代理对 `~D83D~DE00`、`~` 自身转义、251 截断）；4 条钉死形态独立断言；空串退回 `_no-cwd` 且 oracle 确实抛错（证明是有意偏离）；8 档 session id；磁盘实例形状核对 |
 | `test/dialog.mjs` | 17 | F3、F46、F47、F48 | 三平台选择器各自按依赖存在性判定（win32 看 `powershell.exe`、darwin 看 `/usr/bin/osascript`、linux/BSD 找 zenity/kdialog/qarma/matedialog，都没有 → `null` 降级），并用注入的假探测函数在 Windows 上验 mac/linux 分支；实现缓存按平台隔离（先问无用平台不污染真实平台）；共用工具 `lookPath`/`ensureExtension`/`sanitizeForAppleScript`/`resultLine`；macOS 的 AppleScript 文本（`POSIX file` 包装、引号转义、冒号消毒）；Linux 的 zenity 与 kdialog 两套开关分别拼对（`--getsavefilename` 收完整建议路径 vs `--filename=`，kdialog 空目录回落 `.`）；zenity 优先级高于 kdialog；Windows 脚本带 BOM、`OutputEncoding`、`-ResultFile` 三件套齐；中文路径往返不乱码；取消 → `null`；脚本缺失 → `undefined`；乱码 stdout 不覆盖结果文件；R10 结果目录用 `mkdtemp` 每次独占、文件名不再由 pid + 时间戳拼（两者都能猜）、收尾连目录一起删、正常路径摘掉 exit 监听 |
-| `test/client.mjs` | 11 | F34、F35、F37、F49、F50 | 5 个插槽项 id/order/插槽名正确；另存为是独立图标且点击带 `ask=1`；hero 按钮点击打 `api/session.open`；源码不含 `document.`/`MutationObserver`；7 个记忆相关 i18n 键中英各一份；`inject` 含 `remote`/`remote.session` 且源码不含 `uiWorkspace.openPath`、含 `openWorkspacePath` 与 `action: 'reveal'`；5 个 missing 相关 i18n 键中英各一份、`MissingModal` 存在、`payload.status === 'missing-target'` 被接住、`recreate: '1'` 传给保存路由、自动保存自停时把原路径说出来；`attachRejected`/`badWorkspace`/`memoryMergeTarget` 中英各一份、`payload.attachmentsRejected` 与 `payload?.memoryDir` 被读、`bad-workspace` 被接住且回落 `L.badWorkspace` |
+| `test/client.mjs` | 11 | F34、F35、F37、F49、F50 | 5 个插槽项 id/order/插槽名正确；另存为是独立图标且点击带 `ask=1`；hero 按钮点击打 `api/session.open`；源码不含 `document.`/`MutationObserver`；7 个记忆相关 i18n 键中英各一份；`inject` 恰为 `slots`/`sessions`/`uiWorkspace`（不含 `remote`）、源码不含 `uiWorkspace.openPath`、含 `remote:desktopFiles`、`host?.remote?.desktopFiles`、`openWorkspacePath` 与 `action: 'reveal'`；5 个 missing 相关 i18n 键中英各一份、`MissingModal` 存在、`payload.status === 'missing-target'` 被接住、`recreate: '1'` 传给保存路由、自动保存自停时把原路径说出来；`attachRejected`/`badWorkspace`/`memoryMergeTarget` 中英各一份、`payload.attachmentsRejected` 与 `payload?.memoryDir` 被读、`bad-workspace` 被接住且回落 `L.badWorkspace` |
 | `test/smoke.mjs` | 1（12 处 throw 检查） | F1、F8、F10、F12 | 夹具会话 → 打包 → 回读 ZIP 首条目 zstd magic、必有 `manifest.json`/`SUMMARY.md`/`session/`；二次保存复用同一路径；默认文件名规则与非法字符替换；无标题兜底名 |
-| `test/open.mjs` | 40 | F13–F21、F23 | 复用不写盘；新 cwd 落地并改写 header；`need-workspace` 列工作区；选好工作区后打开；帧 1..n 原字节一致；坏路径 404 且不回显 |
+| `test/open.mjs` | 51 | F13–F21、F23、F33 | 复用不写盘；新 cwd 落地并改写 header；`need-workspace` 列工作区（v2 `path` 与 0.4 v3 `defaultEnvironmentId → environments[].resources[0].path` 两种形状都识别）；选好工作区后打开；帧 1..n 原字节一致；坏路径 404 且不回显；`attachSessionInDsh` 按 `workspaceId` 优先挂回工作区、回落 `resolveByPath` / `create`、`/no such session/` 时重试、无 `workspaceRegistry` 服务时返回 `skipped` 不报错；打开路由带 `workspaceId` 返回 `workspaceAttach` |
 | `test/conflict.mjs` | 67 | F5–F7、F11、F28–F32、F44 | 四种冲突顺序 ask→reuse→copy→overwrite；覆盖前留 `.bak`；异机新鲜锁给理由；CAS 409 与 `force`；自动保存钩子写盘并递增 `writes`；关闭后不再写；同步盘识别；目录复原 |
 | `test/audit-r2.mjs` | 18 | F69–F79 | B1 单个巨轮被裁且 tokensAfter 变小；B2 尾轮超大同样标 oversizeTurn；B3 86 汉字不误拒；B4 84 汉字 + copy 后缀不误拒；B5 NFD 名不误拒；B6 带端口 host 报 bad-host 且不串槽位；B7 炸弹包失败后无空目录；B8 标题不被提到文件最前；B9 无 `Atomics.wait(`；B10 状态写支持 scoped；B11 `isDsprojFile` 不整文件读；B12 改读 EOCD；B13 `[v6]` 剥端口 |
-| `test/audit-r3.mjs` | 46 | R3-1–R3-8 | 坏包/截断包走 `package-broken` 而不是裸 500；落盘名前逐段校验（尾点、ADS 冒号、CON/NUL）且被拒时零残留；`writeAtomic` 失败后 ADS 裸文件被清掉；未来时间戳的锁放行、侧车锁冲突是 409 且 `ignoreLock` 能真绕过；`trimSession` 没丢东西不再报 `trimmed:true`；`ENTRY_SINCE` 每项 ≤ `PLUGIN_VERSION` |
+| `test/audit-r3.mjs` | 48 | R3-1–R3-8 | 坏包/截断包走 `package-broken` 而不是裸 500；落盘名前逐段校验（尾点、ADS 冒号、CON/NUL）且被拒时零残留；`writeAtomic` 失败后 ADS 裸文件被清掉；未来时间戳的锁放行、侧车锁冲突是 409 且 `ignoreLock` 能真绕过；`trimSession` 没丢东西不再报 `trimmed:true`；`ENTRY_SINCE` 每项 ≤ `PLUGIN_VERSION` |
 | `test/audit-r4.mjs` | 36 | F80–F84 | U1 累计超上限抛 `E_LOG_TOO_LARGE` 且文案说「包太大、不是损坏」，默认额度下多帧包照常；U2 末帧缺 checksum 时帧表少一帧、`truncated` 为真、体检报告带出、覆盖率闸拒写；U3 校验失败包不落 `paths`、成功包记下 `paths` 与 `stamps`、别的会话键原样保留；U4 root 是链接 / dest 是链接 / dest 经链接逃出 root 三种情形（前两者判是、逃出判否）；U5 别工区 slug → `memoryForeign:true` + `memoryForeignSlug` + 实际落点，同工区不误报 |
 | `test/audit-r5.mjs` | 66 | F88–F93 | OV-1 copy/relocate 换新 id 后 `paths[newId]` 为空、源包首存 975 B 不变、`saveTarget` 为 `null`；OV-2 `owners` 由 `paths` 推导、撞成一组时记 `shared`；OV-3 别人的包 `staleOf` 报 `foreign-package` 且带出包内 id、自己的包与读不出归属的文件都不误拦；OV-4 覆盖前必有 `.bak`；OV-6 relocate 返回体的 `sessionId` 与 `target` 同源；NEG reuse 快速路仍记住保存目标（合法路径没被误伤） |
-| `test/audit-r6.mjs` | 12 | F94–F97 | 6 个敌意展示名（`/` 只留叶子、Windows 禁用字符、`CON` 设备名、反斜杠盘符、`=` 保留字符、多级目录）+ `fileLeafName` 12 例（300 字节截到 255、`lpt1.log`、空名兜底 `file`、控制字符剔除、幂等）；`engines` 自实现 satisfies：`0.2.2`/`0.3.0-rc.1`/`0.3.0` 接受，`0.2.1-rc.0`/`0.4.0-0`/`0.4.0` 拒绝 |
+| `test/audit-r6.mjs` | 12 | F94–F97 | 6 个敌意展示名（`/` 只留叶子、Windows 禁用字符、`CON` 设备名、反斜杠盘符、`=` 保留字符、多级目录）+ `fileLeafName` 12 例（300 字节截到 255、`lpt1.log`、空名兜底 `file`、控制字符剔除、幂等）；`engines` 自实现 satisfies：`0.2.2`/`0.3.0-rc.1`/`0.3.0`/`0.4.0-rc.1`/`0.4.0` 接受，`0.2.1-rc.0`/`0.5.0-0`/`0.5.0` 拒绝 |
 | `test/audit-r1.mjs` | 17 | F62–F68 | A1 RLE 帧能被认出且覆盖到末尾；A2 三帧（中间 RLE）扫出三帧；A3 重写 header 后正文帧不丢；A4 扫描不完整时 `rewriteHeader` 抛错；A5 200 MB 炸弹包被拒；A6 失败后 sessions 里无 0 字节文件；A7–A9 ADS / 尾点 / 设备名的记忆条目被拒；A10 保存到不存在的多级目录被拒且不建目录；A11 relocate 后 bili 记 `renamed`；A12 `__proto__` 的 header.id 被拒 |
 | `test/security.mjs` | 199 | F22–F27、F38–F43、F50、F61 | V1 越界条目读包即拒；V2 恶意 `fileName` 被收敛；V3 200 MB / 1026:1 在解压前拒绝；V4 目录外 400 且不建树；V5 非 id 400；V6 不回显路径；V7 `parts` 不符 500；V8 跨源 Origin 与自报 `cross-site` 均 403（非回环地址不再一律拒绝，判据改成同源）；R1 未声明条目拒绝；R4 默认永不落原名；R6 restore 只覆盖已有、`memory=new` 才新建；V12 记住的文件被删后再存必须 409 `missing-target` 且不重建、`recreate=1` 才落地、成功后清 `missing`；V12b 自动保存发现目标消失后自己关掉并带回原路径、不重建；R7 附件条目 64 KB 起就算压缩比（3 MiB 全零 → 500 且对象库零写入）、2001 个附件只写 2000、超 128 MB 截断、正常包不受影响、已存在的不占配额；R8 六处解压单帧 64 MB 上限（900 MB 炸弹抛 `ERR_BUFFER_TOO_LARGE` 而**不是**当成坏帧静默跳过）、打包与体检的全解路径另有 512 MB 累计预算；R9 cwd 是普通文件或不存在的目录 → 400 `bad-workspace` 且不建目录、拒绝时回显包内原路径 + `reason`（`not-directory` / `missing`）+ 本机可用工作区，`ws` 与 `ws\` 落到两个记忆目录且不覆盖原 `MEMORY.md`；R10 打开失败只回通用文案、会话日志用临时文件 + `rename` 原子落盘、`wx` 撞名重试、部分失败时目录不残留 |
 | `test/remote.mjs` | 31 | F85 | 非回环 Host + 同源 Origin 放行（200 / zip）；跨源 Origin 403；非回环无 Origin 且 `cross-site` 403、`same-origin` 放行；`Origin` 与 `Sec-Fetch-Site` 都缺的下载按同源导航放行（浏览器本就不发这两个头）；`deliver=download` 响应是 zip、带 `attachment` 与 `filename*=UTF-8''`、目录里没多出文件；`upload=1` 能打开且临时目录已清；空上传 400；客户端有 `isRemoteHost`、走 `deliver: 'download'`/`upload: '1'`、用 React 渲染的 file input、远程不注册 `session-autosave`、后续步骤重发内存里那份字节不再弹文件框、源码无 `document.` |
@@ -137,6 +137,9 @@
 | `test/backup-ui.mjs` | 37 | F34、F58、F61 | 带真状态的小号 React 挂载组件：陈旧弹窗（`stale` → `StaleModal`）勾着点覆盖 → `force=1&backup=1`，取消勾选 → `backup=0`；冲突弹窗（`conflict` 409）选覆盖 → `onConflict=overwrite&backup=1`，选另存为副本 → `copy&backup=0`；合并记忆（`memoryMode=copy` 的 `MemoryNotice` → `MemoryMergeModal`）确认 → `memory=restore&backup=1`，取消勾选 → `backup=0`；三个弹窗各只有一个复选框、默认勾选、文案取自语言包。文案完整性：`client.js` 里每个 `L.<key>`（剥掉注释后）都在两份语言包、中文兜底表无重复键且键数与 `zh-CN.json` 相等、`backupKeep` 兜底值与源语言一致、`scripts/check-locales.mjs` 通过 |
 | `test/context.mjs` | 8 | F59 | C1 估算给出行数与 token（token < 字节）；C2 预算够时 `trimmed=false` 且 buffer 逐字节不变（不重压）；C3 超预算从尾保留完整 turn、token 真降；C4 裁完 header 在、id 未改、每行可解析、`turn/start` 与 `turn/end` 成对；C5 turn 号重排为 1..N 连续；C6 省略说明恰一条且写明轮数；C7 零轮会话不炸 |
 | `test/open-repair.mjs` | 6 | F52 | 端到端走真实路由 save → open：O1 会话里放一个本机没有的 image 对象，打包照常成功；O2 打开返回 `repair.parts.missing=1` / `dropped=1` / `changed=true` 且 `notes` 非空；O3 落盘的会话文件里已无 `"type":"image"`、留有可读占位；O4 同一份包再打开不再报缺失（体检幂等）；O5 全程不碰夹具外的路径 |
+| `test/locales.mjs` | 5 | F58 | 源语言 `zh-CN` 存在且至少两份语言包；源语言键数 ≥100；每个语言包顶层是对象、键是源语言子集、占位符一致；`client.js` 保留中文兜底表并在 apply 里真的调用一次 `loadLocale()` |
+| `test/ui-openwait.mjs` | 7 | F16、F36 | `jumpWhenReady` 只对 `/unknown session/i` 重试、重试前刷新索引（`sessions.refresh`）、默认 12 次上限；`uiWorkspace.openSession` 不可用时给出明确错误；调用点接上返回值并带 `listRefreshHint` 文案 |
+| `test/dsh-list.mjs` | 2 | F21 | 用 DSH 自己的会话索引（`dsh-session-persistence-jsonl` + `cordis`）列落盘会话，打包/落盘后仍能认出；自动探测本地 DSH 包路径（`DSH_CHECKOUT` 优先，其次 npm 全局包，再其次旧桌面依赖目录） |
 
 | F57 | 三处「只能报错」给出下一步 | ①`replaceFile=1`：`landingCwd` 判 `not-directory` 时把占位文件改名成 `<原名>.bak-<时间戳>` 并建目录，失败改回原名；返回体 `canReplace` / `replacedFile`。②`ignoreLock=1`：锁判定改成 `!force && !ignoreLock`，409 带 `canIgnoreLock: true`；`stale` / 覆盖确认 / 类型判断不受影响。③`repairPackage=1`：`verifyPackage(..., { lenient: true })` 摘掉白名单外、哈希或体积不符、未声明的条目并返回 `dropped`；`importPackage` 重读一次再宽松校验，`session/` 被摘光仍拒绝；成功则 `packageRepair = { dropped, reason }` 并收窄 `manifest.attachments`。`packageBrokenReport()` 生成可复制的 `prompt`。 |
 | F58 | 界面语言由语言包驱动 | `locales/<tag>.json` 是唯一真源（`zh-CN.json` 为源语言，114 键）；`index.js` 的 `listLocaleTags()` 只列目录里的 `*.json`，`resolveLocaleTag()` 先精确、再主语言前缀（`en` → `en-US`）、最后回 `zh-CN`，**绝不按请求字符串拼路径**（`?lang=../../package` 退化成中文）；`LOCALES_ROUTE = '/api/session.locales'` 过 `requestGate`（回环 Host + 同源 Origin，跨站 403），下发 `{status, lang, fallback, messages, available}`。客户端启动时 `void loadLocale()` 按 `navigator.language` 拉一次、`Object.assign(L, messages)` 就地合并（`L.xxx` 几百处直读，换引用等于重写），失败静默沿用内置中文兜底表。`scripts/check-locales.mjs` 校验 JSON 合法 / 值是字符串 / 键是源语言子集 / 占位符一致。 |
@@ -176,7 +179,7 @@
 | F91 | 包内 header.id 的归属判据 | `staleOf` 先比所有权再比指纹：`packageSessionIdOf(target)` 读目标包第 0 帧 `header.id`，与本会话不同就返回 `{reason:'foreign-package', headerId}`，非 force 一律 409，界面文案指向「包里记的是另一个会话」。读不出来（不是包、半截文件、读权限不足）返回 `undefined` 不拦——判不了就不误伤。之前只看 sha256 指纹：副本导入时刚把指纹记成原件，于是首存必然「一致」而被放过 |
 | F92 | copy / relocate 落盘前留备份 | `backupWanted`（默认 true，`backup=0` 关）同时管 overwrite 与换目录落点：落盘前 `fs.existsSync(target)` 就 `copyFileSync(target, `${target}.bak-${Date.now()}`)`，备份失败不阻断写入。旧代码只有 overwrite 那一支自己备份，同一份文件从两条路进来一次有备份一次没有 |
 | F93 | relocate 后不再落进 reuse 分支 | `importPackage` 的 `reuse` / `overwrite` 从独立 `if` 改成互斥 `else if`：relocate 已经换了新 id，「同 id」那两支的判据不再成立。旧代码 relocate 之后继续落进 `if (mode === 'reuse')`，返回「`sessionId` 是新的、`target` 是旧会话目录」的错位组合，客户端拿这个 id 去保存就写进了另一个会话的文件 |
-合计 **801 条**（二十五套）。
+合计 **826 条**（二十六套）。
 
 ### 审计验收脚本（未随仓库分发）
 
@@ -217,8 +220,8 @@ node test/conflict.mjs
 node test/security.mjs
 node test/pathkey.mjs
 node test/audit-r6.mjs
-# 或一把梭：二十六套 813 条全绿
-for f in pathkey client dialog smoke open conflict security attach repair open-repair version context bili roundtrip backup-ui audit-r6 audit-r1 audit-r2 audit-r3 audit-r4 audit-r5 ui-openwait dsh-list remote; do node test/$f.mjs || exit 1; done
+# 或一把梭：二十六套 826 条全绿
+for f in pathkey client dialog smoke open conflict security attach repair open-repair version locales context bili roundtrip backup-ui audit-r1 audit-r2 audit-r3 audit-r4 audit-r5 audit-r6 ui-openwait dsh-list remote archive; do node test/$f.mjs || exit 1; done
 ```
 
 `pathkey.mjs` 只依赖 `index.js` 里的两个纯函数，不建夹具、不写盘，跑起来几十毫秒——**每次升级 DSH 后第一件事就是跑它**，比读官方源码快。

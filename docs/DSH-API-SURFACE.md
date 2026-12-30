@@ -4,8 +4,8 @@
 
 适配时从上到下过一遍，任何一条对不上就是必须改的点。
 
-- 核对基线：DSH **0.2.1-rc.5**（`C:\Users\aa\AppData\Roaming\dsh-tauri\dependencies\dsh\package.json`）、`@deepseek-ai/cordis` **4.0.5**、会话格式 `SESSION_FORMAT_VERSION = 4`。
-- 历史轮次：rc.3 → rc.4、rc.2（当时的 npm `latest`）→ rc.4、rc.4 → 0.2.1-rc.5 三轮差异；以及「为什么不需要旧版兼容 patch」，见文末「§6 版本差异账」。最近一轮（rc.4 → 0.2.1-rc.5）结论是零接口差异，插件代码未改；本机另在 `0.2.2-alpha.2` 上复核过，见 §6.4。
+- 核对基线：DSH **0.4.0-rc.1**（本机 npm 全局包 `C:\Users\aa\AppData\Roaming\npm\node_modules\@deepseek-ai\dsh`）、`@deepseek-ai/cordis` **4.x**、会话格式 `SESSION_FORMAT_VERSION = 4`。
+- 历史轮次：rc.3 → rc.4、rc.2（当时的 npm `latest`）→ rc.4、rc.4 → 0.2.1-rc.5、0.2.2-alpha.2 → 0.3.0-rc.1、0.3.0-rc.1 → 0.4.0-rc.1 共五轮差异；以及「为什么不需要旧版兼容 patch」，见文末「§6 版本差异账」。最近一轮（0.3.0-rc.1 → 0.4.0-rc.1）有三处接口变化（工作区表 v3、`desktopFiles` Remote、Cordis 可选服务访问规则），已在 2026-12-29 适配并真机实测，见 §6.8。
 - 下文 `index.js:NNN` / `client.js:NNN` 均指本仓库同行号；行号会漂，**以函数名和代码形状为准**。
 - 取证方式分三类，每条都标注了：**Inspect 实测**（本机运行中的 DSH 通过 `cordis_inspect_query` 直读）、**源码核对**（读 `node_modules/@deepseek-ai/*` 的 `lib/`）、**运行时实测**（跑本仓库测试或 curl 本机 HTTP 接口）。
 
@@ -21,7 +21,7 @@
 
 另有 `package.json` → `exports`：DSH 的 client-modules 要求声明了 `dsh.client` 的包**必须导出 `./client`**，否则启动即抛 `declares dsh.client but exports no "./client" bundle`（`dsh-client-modules/lib/index.js:738`）。本仓库导出 `"./client": "./client.js"`。
 
-`engines.dsh` = `>=0.2.1-rc.1 <0.3.0-0`；`peerDependencies["@deepseek-ai/cordis"]` = `^4.0.1`。**`engines.dsh` 是真拦截**：`dsh-app-boot` 用 `semver.satisfies(runtime, range, { includePrerelease: true })` 判定（`lib/index.js:276-284`），预发布版参与比较；一旦写了 `engines.dsh`，`peerDependencies` 里的 `@deepseek-ai/dsh*` **完全不参与判定**（`unmetRequirements` 只走一条分支），它只给 npm 看。版本判定细节与「别按版本分流」的理由见 `AGENTS.md` 的「版本与发行」节。
+`engines.dsh` = `>=0.2.1-rc.1 <0.5.0-0`；`peerDependencies["@deepseek-ai/cordis"]` = `^4.0.1`。**`engines.dsh` 是真拦截**：`dsh-app-boot` 用 `semver.satisfies(runtime, range, { includePrerelease: true })` 判定（`lib/index.js:276-284`），预发布版参与比较；一旦写了 `engines.dsh`，`peerDependencies` 里的 `@deepseek-ai/dsh*` **完全不参与判定**（`unmetRequirements` 只走一条分支），它只给 npm 看。版本判定细节与「别按版本分流」的理由见 `AGENTS.md` 的「版本与发行」节。
 
 ---
 
@@ -119,7 +119,7 @@ if (typeof ctx.effect === 'function' && typeof ctx.on === 'function') {
 | 数据根 | `index.js:80` | `process.env.DSH_HOME \|\| <homedir>/.dsh` |
 | 会话目录 | `index.js:246` `findSessionFile()` | `<DSH_HOME>/sessions/<projectKey>/<encodeSegment(sessionId)>/session.v?.jsonl[.zstd]` |
 | 记忆目录 | `index.js:149` `resolveMemoryDir()` | `<DSH_HOME>/memory/workspaces/<slug>/` |
-| 工作区表 | `index.js:958` `readWorkspaces()` | `<DSH_HOME>/storages/workspace.json` → `tables.workspaces[<id>] = { path, title }` |
+| 工作区表 | `index.js:1861` `readWorkspaces()` | `<DSH_HOME>/storages/workspace.json`：v2 直接读 `tables.workspaces[<id>] = { path, title }`；0.4 的 v3 读 `tables.workspaces[<id>] = { title, defaultEnvironmentId, sessionIds, … }`，路径在 `tables.environments[<envId>].resources[0].path`（`kind === 'dir'`），取不到时回落 `value.path` |
 | `projectKey` | `index.js:119` | 见下节逐字对照表 |
 | `encodeSegment` | `index.js:92` | 见下节逐字对照表 |
 | 日志文件名 | `index.js:463` `LOG_NAME_RE` | `/^session(\.[0-9A-Za-z]+)?\.jsonl(\.zstd)?$/` |
@@ -170,9 +170,8 @@ window.__ModuleLoader__.load({ id: 'dsh-session-save', factory(require) { … re
 
 - `window.__ModuleLoader__` 由 `@deepseek-ai/dsh-client-modules/lib/client.js` 注入（`load` / `create`）。
 - **`require` 只用来取 `react`**。没有其他 require，也没有 import。
-- 工厂返回 `{ inject, apply }`：`inject` 是**客户端服务名数组**（`client.js:2030` → `['slots','sessions','uiWorkspace','remote','remote.session']`），`apply(ctx)` 在服务就绪后被调用。
-- 数组元素可以是**点路径**：`'remote.session'` 表示「取 `ctx.remote.session` 这个子服务」，Cordis 按路径逐段取。官方 `@deepseek-ai/dsh-client-ui-open-in-app` 的 `inject` 就是这么写的（见其 `lib/client.js` 的 `const inject = ['sessions','slots','locale','remote','remote.session','shortcuts','layout']`）——照抄它的写法比自创更安全。
-- 写进数组 = **硬依赖**：服务缺失时整个 Client 半边不加载。所以只对「一定要有」的服务这么写；可选调用仍然用 `ctx.get(name)` 或可选链。
+- 工厂返回 `{ inject, apply }`：`inject` 是**客户端服务名数组**（`client.js:2801` → `['slots','sessions','uiWorkspace']`），`apply(ctx)` 在服务就绪后被调用。
+- `remote` 及其子服务**不放进 `inject`**：0.4 的 Cordis 对未 inject 的服务做属性访问会抛 `cannot get property "…" without inject`（`cordis/src/reflect.ts`），而 0.4 起子服务名规范成冒号写法（`remote:desktopFiles`、`remote:session`，旧的 `remote.session` 会被规范化成同一名字）。两个调用点都改成 `ctx.get('remote:desktopFiles') ?? ctx.remote?.desktopFiles` 并在 `try` 里兜住，缺了只让「打开记忆目录」按钮不动，不连累插件加载。官方 `@deepseek-ai/dsh-client-ui-open-in-app` 仍把 `remote:desktopFiles` 写进自己的 `inject`（它本来就要用），本插件只把 remote 当可选增强，故用 `ctx.get`。
 
 ### 2.2 `ctx.slots`（插槽注册）
 
@@ -239,26 +238,30 @@ await host?.sessions?.refresh?.()   // ISessions.refresh(): Promise<void>
 
 > **`uiWorkspace` 上没有 `openPath`。** Inspect 实测 `uiWorkspace` 的 10 个方法：`openSession` / `openWorkspace` / `forkSession` / `connectWorkspace` / `startSession` / `archiveSession` / `unarchiveSession` / `pickDirectory` / `listDirectory` / `createDirectory`，没有 `openPath`。早先「打开记忆目录」写成 `typeof host?.uiWorkspace?.openPath === 'function'` 导致**判断恒假、按钮点了没反应**（静默降级，不报错，所以很难发现）。现已改走下面的 Remote 调用。
 
-### 2.5b `ctx.remote.session.openWorkspacePath`（客户端 → Host 的 Remote）
+### 2.5b `remote:desktopFiles.open`（0.4）与旧的 `remote:session.openWorkspacePath`（≤0.3）
 
-「在文件管理器里定位路径」的正确入口是 Session Remote，而不是 ctx 服务：
+「在文件管理器里定位路径」在 0.4 从 Session Remote 搬到了 workspace-files 的 `desktopFiles` Remote；插件先试新入口，失败再回落旧入口：
 
 ```ts
-// client.js:1093 附近
-const session = host?.remote?.session;
+// client.js:1460-1490 MemoryNotice.openDir()
+let files = host?.get?.('remote:desktopFiles') ?? host?.remote?.desktopFiles;
+if (typeof files?.open === 'function') {
+  files.open({ path: dir, action: 'reveal' }).catch(() => {});
+  return;
+}
+let session = host?.get?.('remote:session') ?? host?.get?.('remote.session') ?? host?.remote?.session;
 if (typeof session?.openWorkspacePath !== 'function') return;
-session.openWorkspacePath({ path: dir, action: 'reveal' })
-  .catch(() => { /* Host 不认这个路径就只显示路径，不弹错 */ });
+session.openWorkspacePath({ path: dir, action: 'reveal' }).catch(() => {});
 ```
 
 | 项 | 事实 |
 |---|---|
-| Host 侧契约 | `dsh-api-session-controller/lib/typert.host.js` 的 zod schema：`{ path: string, action?: 'reveal', application?: string }` → `{ opened: true }` |
-| Host 实现 | `dsh-api-session-controller/lib/index.js` 的 `openWorkspacePath(request, signal)`：先 `verifyDesktopPath`，再按 `action === 'reveal'` → `revealPath`；`application` 有值 → `openFileApplication`；否则 → `openPath` |
-| 前置条件 | `canOpenPath()` 为假（远程/无桌面会话）时整条不可用，调用会抛 `gateway/internal`；插件已 `.catch` 吞掉 |
-| 路径校验 | `verifyDesktopPath` 要求路径能 `fs.processPathFromHostPath` 映射回同一路径，否则 `gateway/bad-request`（"Path has no verified Host path"） |
-| `action` 语义 | `'reveal'` = 文件管理器定位（目录只能这样）；省略 = 用系统默认应用打开。**目录用 open 会失败**，所以本插件固定传 `reveal` |
-| 官方同款调用 | `dsh-client-ui-open-in-app/lib/client.js` 的 `openPath()`、`dsh-client-ui-deliverables/lib/index.js` 的 `openVerified()` 都是这个写法 |
+| 0.4 Host 侧契约 | `dsh-api-workspace-files/lib/index.js` 提供 Cordis 服务 `desktopFiles`（`ctx.provide('desktopFiles', …)`，:464-528），经 `dsh-api-remotes` 暴露为 `remote:desktopFiles`；`open({ path, action })` 返回 `{ ok }` / `{ ok:false, error }` |
+| 0.4 调用方 | 官方 `dsh-client-ui-file-actions` 的 `inject` 为 `['remote:desktopFiles']`，`open` 成功判 `result.ok` |
+| 旧 Host 侧契约 | ≤0.3：`dsh-api-session-controller/lib/typert.host.js` 的 `openWorkspacePath({ path, action?, application? })` → `{ opened: true }`；0.4.0-rc.1 已移除该 Remote 方法 |
+| 前置条件 | 远程/无桌面会话时不可用；插件用 `try` + `.catch()` 吞掉，不弹错 |
+| 路径校验 | 两端都要求路径是 Host 认得的桌面路径（`verifyDesktopPath`），否则拒绝 |
+| `action` 语义 | `'reveal'` = 文件管理器定位（目录只能这样）；省略/`open` = 用系统默认应用打开。**目录用 open 会失败**，所以插件固定传 `reveal` |
 
 ### 2.6 HTTP 调用（四条业务路由自建 fetch，不经过 Remote）
 
@@ -271,7 +274,7 @@ fetch(`${ROUTE}?${search.toString()}`, { method: 'GET', headers: { accept: 'appl
 
 ⇒ 依赖两个非契约事实：**(a)** 插件注册的 `/api/*` 路由与页面同源；**(b)** `credentials: 'same-origin'` 能带上 DSH 的浏览器凭据。二者都由 `ctx.connection.fetch.register` 的实现保证，目前成立。
 
-> 注意区分：**业务路由**（保存/打开/自动保存/工作区）走自建 fetch；**「打开记忆目录」**走 `ctx.remote.session.openWorkspacePath`（§2.5b）。两者不冲突——`remote` 只用来调 DSH 已有的 Remote 方法，不自建路由。
+> 注意区分：**业务路由**（保存/打开/自动保存/工作区）走自建 fetch；**「打开记忆目录」**走可选 Remote `remote:desktopFiles`（§2.5b）。两者不冲突——`remote` 只用来调 DSH 已有的 Remote 方法，不自建路由。
 
 ### 2.7 国际化
 
@@ -300,9 +303,9 @@ fetch(`${ROUTE}?${search.toString()}`, { method: 'GET', headers: { accept: 'appl
 2. **四个路由在不在**：`curl 'http://127.0.0.1:3080/api/session.workspaces'`（带 Host 头）应返回 JSON 列表而不是 404。
 3. **插槽还在不在**：`cordis_inspect_query` → `client/Slots.listSubTree` 传 `conversation.session.header.utilities`，看 5 个 occupant 是否全 `active`。
 4. **事件名没变**：`cordis_inspect_query` → `host/Event.listEvents` 传 `session/event`，确认签名仍是 `(session, event)`；再确认 `event.type` 仍可能是 `step/end` / `turn/end`。
-5. **会话文件还能读**：`node test/smoke.mjs`（打包 + 回读）与 `node test/open.mjs`（40 条，导入与冲突）。十一套测试全部通过 `test/fixture.mjs` 自建临时 `DSH_HOME`，不读真实 `~/.dsh`。
-6. **跑满回归**：`for f in pathkey client dialog smoke open conflict security attach repair open-repair version locales context bili roundtrip backup-ui audit-r1 audit-r2 audit-r3 audit-r4 audit-r5 ui-openwait dsh-list remote; do node test/$f.mjs || exit 1; done`，应共 **801** 条 ✅（详见 `docs/TEST-MATRIX.md`）。其中 `pathkey.mjs` 是 rc.4 适配时新增的目录名派生回归。
-7. **客户端能调 Host 吗**：`node test/client.mjs` 里已断言 `inject` 含 `remote` 与 `remote.session`、且源码不含 `uiWorkspace.openPath`。「打开记忆目录」失效是**静默**的（按钮点了没反应、不报错），只能靠这条断言兜住。
+5. **会话文件还能读**：`node test/smoke.mjs`（打包 + 回读）与 `node test/open.mjs`（51 条，导入与冲突）。全部测试通过 `test/fixture.mjs` 自建临时 `DSH_HOME`，不读真实 `~/.dsh`。
+6. **跑满回归**：`for f in pathkey client dialog smoke open conflict security attach repair open-repair version locales context bili roundtrip backup-ui audit-r1 audit-r2 audit-r3 audit-r4 audit-r5 audit-r6 ui-openwait dsh-list remote archive; do node test/$f.mjs || exit 1; done`，应共 **826** 条 ✅（详见 `docs/TEST-MATRIX.md`）。其中 `pathkey.mjs` 是 rc.4 适配时新增的目录名派生回归。
+7. **客户端能调 Host 吗**：`node test/client.mjs` 里已断言 `inject` 恰为 `slots`/`sessions`/`uiWorkspace`（不写死 `remote`）、源码含 `remote:desktopFiles` 与 `host?.remote?.desktopFiles`、不含 `uiWorkspace.openPath`。「打开记忆目录」失效是**静默**的（按钮点了没反应、不报错），只能靠这条断言兜住。
 
 ---
 
@@ -320,7 +323,7 @@ host/Event.listEvents           { event: "session/event" }
 client/Builtin.listBuiltins     { }                                # 客户端半边能用的全局符号
 ```
 
-Remote 类方法（如 `openWorkspacePath`）**不在** Service 目录里，Inspect 也查不到它——要去 `node_modules/@deepseek-ai/dsh-api-session-controller/lib/typert.host.js` 找 zod schema，`lib/index.js` 里找同名实现方法。
+Remote 类方法（0.4 的 `desktopFiles.open`、旧版的 `openWorkspacePath`）**不在** Service 目录里，Inspect 也查不到——0.4 要去 `dsh-api-workspace-files/lib/index.js` 找 `desktopFiles` 服务实现；旧版去 `dsh-api-session-controller/lib/typert.host.js` 找 zod schema。
 
 **注意**：Inspect 只能读，不能当成插件代码可调用的业务 Service。插件代码仍然只能走 `ctx.*`。
 
@@ -456,6 +459,26 @@ $env:ELECTRON_RUN_AS_NODE = "1"
 
 桌面实例本身要重启才会重新组合。HMR 只热重载已装载的模块，不会把被 `engines` 跳过的 bundle 拉回来。
 
+### 6.8 0.3.0-rc.1 → 0.4.0-rc.1（2026-12-29，插件 0.7.0 主干）
+
+本机 npm 全局包升到 `0.4.0-rc.1`。在临时 `DSH_HOME` 里新建 `plugin-test` profile（不改用户真实 `web` profile）做真机验证，三处真实变化：
+
+| 接口 | 0.4.0-rc.1 行为 | 处置 |
+| --- | --- | --- |
+| `storages/workspace.json` | 升到 **v3**：顶层必须有 `unit:{name:'workspace',version:3}`，记录在 `tables.workspaces[<id>]`（字段 `title` / `defaultEnvironmentId` / `sessionIds`），路径改由 `tables.environments[<envId>].resources[0].path`（`kind:'dir'`）给出；缺 `unit` 头时存储报 `StorageError: unit 'workspace': missing or foreign unit header` | `readWorkspaces()` 兼容 v3：先按 `defaultEnvironmentId` 解析环境资源路径，再回落 `value.path`（≤0.3 的 v2 仍可用） |
+| `remote.session.openWorkspacePath` | 已移除；「定位路径」改由 `dsh-api-workspace-files` 的 `desktopFiles` 服务（经 `dsh-api-remotes` 暴露成 `remote:desktopFiles`）提供，返回 `{ok}` | `MemoryNotice` 先试 `host.get('remote:desktopFiles')` 的 `open({path, action:'reveal'})`，失败回落旧 `remote:session.openWorkspacePath` |
+| Cordis 服务访问 | `remote.session` 规范化成 `remote:session`；未写进 `inject` 的服务直接属性访问抛 `cannot get property "…" without inject` | 客户端 `inject` 收窄为 `['slots','sessions','uiWorkspace']`，两个 remote 都改 `ctx.get(...)` + `try` 可选读取 |
+| 打开会话的可见性 | 0.4 起导入后必须把会话挂到某个工作区记录（`workspaceRegistry` 的 `workspace.attachSession(id)`），否则侧栏看不到；`sessionIds` 在 `workspace.json` 里维护 | `handleOpen` 支持 `workspaceId` 参数；`attachSessionInDsh(ctx, sessionId, {workspaceId, cwd})` 按 `workspaceId` → `resolveByPath(cwd)` → `create(cwd, basename)` 找/建工作区，再 `attachSession`（对 `/no such session/i` 重试 4 次、每次 150 ms）；返回体带 `workspaceAttach`（`{attached, workspaceId}` / `{skipped:'no-service'|'no-workspace'}` / `{error}`），失败不影响导入本身 |
+
+真机验证（`dsh --profile plugin-test --port 0 --no-open`，进程用完即杀）：
+
+- `dsh --profile plugin-test --from-default-profile web --dump-config` 组合树含 `- id: session-save` / `name: dsh-session-save`；`dsh plugin --profile plugin-test add link:<repo>` 后 profile 的 `dependencies` 与 `dsh.profile.bundles` 都带上插件。
+- 带 `?token=` 的首访拿到 cookie 后：`GET /api/session.workspaces` → 200，返回 v3 工作区（`{id,title,path,exists:true}`）；`GET /api/session.locales` → 200；`GET /api/session.autosave?sessionId=…` → 200 `{enabled:false}`。
+- 真实 v4 会话（1 会话、4 帧）`GET /api/session.save?sessionId=…&path=…` → 200 `{status:'saved', bytes:1856, entries:4}`；删掉本地会话文件后 `GET /api/session.open?path=…&cwd=…&workspaceId=…` → 200 `{status:'opened'}`，会话文件恢复，返回 `workspaceAttach: {attached:true, workspaceId:…}`，`workspace.json` 的 `sessionIds` 出现该会话 id。
+- 全量二十六套 **826 条全绿**；`DSH_TEST_LOCALE=en-US node test/client.mjs` 通过。
+
+未验证项：0.4.0 正式版（当时 npm 只有 `0.4.0-rc.1`）、桌面版 at 0.4；旧版 0.2.x / 0.3.0 未在本轮重新起宿主，只由代码回落分支与单元测试覆盖。
+
 ## 7. `engines.dsh` 的接口倒推依据
 
 §6 记的是「两个版本之间差了什么」；这一节记的是**下限本身从哪来**。
@@ -469,16 +492,17 @@ $env:ELECTRON_RUN_AS_NODE = "1"
 | 1 | 插槽 `conversation.session.header.utilities` | `client.js:14` | 标题栏四个按钮全不出现 | `UNKNOWN`（同包 0.2.0-rc.1 存在但未逐字核对该座位） |
 | 2 | 插槽 `conversation.hero.options` | `client.js:15` | 空会话页少一个「打开」胶囊，其余不受影响 | **0.2.1-rc.1**（实测，见 7.2） |
 | 3 | `ctx.slots` 注册 API（`ctx.slots.register` 形状） | `client.js` 的 `apply` | 插件整块不挂载 | `UNKNOWN` |
-| 4 | `ctx.get('connection')` + `connection.fetch.register` | `index.js:2784`、`2799`、`2812`、`2828`、`2840` | 四条路由全 404 | `UNKNOWN` |
+| 4 | `ctx.get('connection')` + `connection.fetch.register` | `index.js:4206`、`4221`、`4238`、`4254`、`4266` | 四条路由全 404 | `UNKNOWN` |
 | 5 | 路由依赖的 `connection` 形状（`methods` / `requestBody` / `path`） | 同上五处 | 路由注册被拒或请求体读不到 | `UNKNOWN` |
-| 6 | `ctx.effect` | `index.js:2855-2856` | 自动保存整条链路不工作 | `UNKNOWN` |
-| 7 | `ctx.on('session/event', handler)` | `index.js:2858` | 自动保存收不到 `step/end`，永不触发 | `UNKNOWN` |
+| 6 | `ctx.effect` | `index.js:4282` | 自动保存整条链路不工作 | `UNKNOWN` |
+| 7 | `ctx.on('session/event', handler)` | `index.js:4284` | 自动保存收不到 `step/end`，永不触发 | `UNKNOWN` |
 | 8 | 客户端 `window.__ModuleLoader__.load({ id, factory })` | `client.js:8` | 客户端半边整个不加载 | `UNKNOWN` |
-| 9 | `session.openWorkspacePath({ path, action })`（Session Remote） | `client.js:1156` | 「在文件管理器里显示」静默失效，其余正常 | `UNKNOWN` |
+| 9 | 可选 Remote `remote:desktopFiles.open({ path, action })`（0.4，`ctx.get` 取）；回落 `remote:session.openWorkspacePath`（≤0.3） | `client.js:1467-1489` | 「在文件管理器里显示」静默失效，其余正常 | `desktopFiles` **0.4.0-rc.1**（实测，见 6.8）；旧 `openWorkspacePath` ≤0.3（0.3.0-rc.1 实测） |
 | 10 | `sessions.refresh()` | `client.js` 的打开流程 | 打开后会话列表不更新（导入本身成功） | `UNKNOWN` |
 | 11 | 会话日志 `/` 文件名形状 `session.v4.jsonl.zstd` | `index.js:463-466` | 打包扫不到会话文件 | `UNKNOWN` |
 | 12 | 附件对象库 `$DSH_HOME/attachments/v1`：`objects/<2>/<sha>`（图片）、`file-objects/<2>/<sha>`（文件字节）、`files/<2>/<sha>/<name>`（可读别名，0.3.0 起是文件附件的**读取**入口） | `index.js` 的 `ATTACH_KIND_DIR` / `attachmentRootDir` / `restoreAttachments` | 附件既带不走也回填不了；只回填字节时 0.3.0 上引用在、文件打不开 | 字节布局 **≤0.2.0-rc.1**；`files/<2>/<sha>/<name>` 别名 **0.3.0**（实测，见 6.5/6.6） |
 | 13 | `engines.dsh` 自身的判定实现（`semver.satisfies` + `includePrerelease`） | `docs` 本文 §1 | 范围写了不生效 | `UNKNOWN`（0.2.x 在 `dsh-app-boot/lib/index.js:276-283`，0.3.0 在 `:7987-8005`；首次版本未回溯） |
+| 14 | `storages/workspace.json` v3（`tables.environments[defaultEnvironmentId].resources[0].path`）与 `workspaceRegistry.attachSession(id)`（打开后把会话挂回工作区） | `index.js:1861` `readWorkspaces()`、`index.js:4011` `attachSessionInDsh()` | 0.4 上工作区列表的 `path` 为空；导入的会话不挂工作区则侧栏看不到（导入本身仍成功） | **0.4.0-rc.1**（实测，见 6.8）；v2 形状 ≤0.3（0.3.0-rc.1 实测） |
 
 **下限 = 上表里最晚的那个「首次可用版本」。** 现在只有第 2 行有实测值，其余标 `UNKNOWN`——`UNKNOWN` 不等于「更早」，只是还没验。
 
@@ -526,7 +550,7 @@ done
 
 ### 7.4 现状
 
-- `package.json` 的 `engines.dsh` 当前是 `>=0.2.1-rc.1 <0.4.0-0`：下限的硬依据是第 2 行，上限的依据是 semver 语义（见 7.5）。上界之所以从 `<0.3.0-0` 挪到 `<0.4.0-0`，是 2026-12-13 在 `0.3.0-rc.1` 上做完 §6.5/§6.6 那轮实测的结论，不是跟着新版号走的；`0.4.0-0` 及之后仍未验证，按规矩留在范围外。
+- `package.json` 的 `engines.dsh` 当前是 `>=0.2.1-rc.1 <0.5.0-0`：下限的硬依据是第 2 行，上限的依据是 semver 语义（见 7.5）。上界依次从 `<0.3.0-0` → `<0.4.0-0`（2026-12-13 在 `0.3.0-rc.1` 上实测，§6.5/§6.6）→ `<0.5.0-0`（2026-12-29 在 `0.4.0-rc.1` 上实测，§6.8）；`0.5.0-0` 及之后仍未验证，按规矩留在范围外。
 - 第 3–11 行、13 行尚未逐版回溯。它们**不影响现有下限的正确性方向**（下限由最晚者决定，未验项只会让下限可能偏低），但**影响上限的声明**：`>=` 开口成立的前提是「下限之后每个已发布版本都实测过」，这条现在也没做到（0.2.1-rc.2 / rc.4 / rc.5 / 0.2.2-alpha.2 未跑）。
 - 因此当前写法应当读作「**已知在 0.2.1-rc.1 上可用**」，不是「0.2.1-rc.1 之后全都验证过」。要把它变成后者，按 `AGENTS.md`「改范围的前置条件」逐版本跑十二套，把结果记进 §6。
 
@@ -534,25 +558,28 @@ done
 
 `0.x` 阶段 MINOR 可带破坏性改动，所以范围必须闭合在当前 MINOR 上。但上限的具体写法有两个坑，都用 `semver.satisfies(v, range, { includePrerelease: true })` 实测过：
 
-| 版本 | `>=0.2.1-rc.1` | `>=0.2.1-rc.1 <0.3.0` | `>=0.2.1-rc.1 <0.3.0-0` |
-| --- | --- | --- | --- |
-| `0.2.0-rc.2` | BLOCK | BLOCK | BLOCK |
-| `0.2.1-alpha.5` | BLOCK | BLOCK | BLOCK |
-| `0.2.1-rc.1` | ALLOW | ALLOW | ALLOW |
-| `0.2.1-rc.3` | ALLOW | ALLOW | ALLOW |
-| `0.2.1-rc.5` | ALLOW | ALLOW | ALLOW |
-| `0.2.2-alpha.2` | ALLOW | ALLOW | ALLOW |
-| `0.2.2` | ALLOW | ALLOW | ALLOW |
-| `0.3.0-alpha.1` | ALLOW | **ALLOW** | BLOCK |
-| `0.3.0-rc.1` | ALLOW | **ALLOW** | BLOCK |
-| `0.3.0` | ALLOW | BLOCK | BLOCK |
-| `0.4.0` | ALLOW | BLOCK | BLOCK |
+| 版本 | `>=0.2.1-rc.1` | `>=0.2.1-rc.1 <0.3.0` | `>=0.2.1-rc.1 <0.3.0-0` | `>=0.2.1-rc.1 <0.4.0-0` | `>=0.2.1-rc.1 <0.5.0-0` |
+| --- | --- | --- | --- | --- | --- |
+| `0.2.0-rc.2` | BLOCK | BLOCK | BLOCK | BLOCK | BLOCK |
+| `0.2.1-alpha.5` | BLOCK | BLOCK | BLOCK | BLOCK | BLOCK |
+| `0.2.1-rc.1` | ALLOW | ALLOW | ALLOW | ALLOW | ALLOW |
+| `0.2.1-rc.3` | ALLOW | ALLOW | ALLOW | ALLOW | ALLOW |
+| `0.2.1-rc.5` | ALLOW | ALLOW | ALLOW | ALLOW | ALLOW |
+| `0.2.2-alpha.2` | ALLOW | ALLOW | ALLOW | ALLOW | ALLOW |
+| `0.2.2` | ALLOW | ALLOW | ALLOW | ALLOW | ALLOW |
+| `0.3.0-alpha.1` | ALLOW | **ALLOW** | BLOCK | ALLOW | ALLOW |
+| `0.3.0-rc.1` | ALLOW | **ALLOW** | BLOCK | ALLOW | ALLOW |
+| `0.3.0` | ALLOW | BLOCK | BLOCK | ALLOW | ALLOW |
+| `0.4.0-rc.1` | ALLOW | BLOCK | BLOCK | BLOCK | ALLOW |
+| `0.4.0` | ALLOW | BLOCK | BLOCK | BLOCK | ALLOW |
+| `0.5.0-0` | ALLOW | BLOCK | BLOCK | BLOCK | BLOCK |
+| `0.5.0` | ALLOW | BLOCK | BLOCK | BLOCK | BLOCK |
 
-把第三列的 `<0.3.0-0` 换成 `<0.4.0-0`（2026-12-13 之后实际使用的写法）后，表里只有两行变：`0.3.0-alpha.1` 与 `0.3.0-rc.1` 由 BLOCK 变 ALLOW，`0.4.0-0` 与 `0.4.0` 仍 BLOCK。
+`<0.4.0-0` 是 2026-12-13 之后用过的写法（让 0.3.0 及其预发布版进范围）；2026-12-29 后实际写法是最后一列的 `<0.5.0-0`，把 0.4.0 的 rc/正式版放进来、`0.5.0-0` 及之后仍挡在门外。
 
 两条结论：
 
-1. **不写上界等于没有上界**：`>=0.2.1-rc.1` 放行到 `0.4.0` 甚至更远，dsh 哪天在 MINOR 里改了插槽契约，插件会被装进一个它没见过的宿主里。
+1. **不写上界等于没有上界**：`>=0.2.1-rc.1` 放行到 `0.5.0` 甚至更远，dsh 哪天在 MINOR 里改了插槽契约，插件会被装进一个它没见过的宿主里。
 2. **上界不能写成 `<0.3.0`**：semver 里预发布版小于对应正式版，`0.3.0-alpha.1 < 0.3.0` 成立；而宿主判定带 `includePrerelease: true`，于是 0.3.0 的 alpha / rc / 正式版全被放进来。要真正封死下一个 MINOR，上界写成 `<0.3.0-0`（`-0` 是该版本号下最小的预发布标识）。
 
 复现：
@@ -561,11 +588,11 @@ done
 cd "$DSH_HOME/../dependencies/dsh"   # 或任意装过 semver 的地方
 node -e "
 const s=require('semver'); const opt={includePrerelease:true};
-for (const r of ['>=0.2.1-rc.1','>=0.2.1-rc.1 <0.3.0','>=0.2.1-rc.1 <0.3.0-0']) {
+for (const r of ['>=0.2.1-rc.1','>=0.2.1-rc.1 <0.3.0','>=0.2.1-rc.1 <0.3.0-0','>=0.2.1-rc.1 <0.4.0-0','>=0.2.1-rc.1 <0.5.0-0']) {
   console.log('--- '+r);
-  for (const v of ['0.2.0-rc.2','0.2.1-alpha.5','0.2.1-rc.1','0.2.1-rc.3','0.2.1-rc.5','0.2.2-alpha.2','0.2.2','0.3.0-alpha.1','0.3.0-rc.1','0.3.0','0.4.0'])
+  for (const v of ['0.2.0-rc.2','0.2.1-alpha.5','0.2.1-rc.1','0.2.1-rc.3','0.2.1-rc.5','0.2.2-alpha.2','0.2.2','0.3.0-alpha.1','0.3.0-rc.1','0.3.0','0.4.0-rc.1','0.4.0','0.5.0-0','0.5.0'])
     console.log('  '+v.padEnd(14)+' '+(s.satisfies(v,r,opt)?'ALLOW':'BLOCK'));
 }"
 ```
 
-范围写成 `<0.3.0-0` 之后，dsh 发 0.3.0 时插件会被 `engines.dsh` 挡住——**这是设计意图，不是故障**。要放开，先按 `AGENTS.md`「改范围的前置条件」在新版上跑完十二套，再把上界挪到 `<0.4.0-0` 并把结果记进 §6。
+范围上界写成 `<0.5.0-0` 之后，dsh 发 0.5.0 时插件会被 `engines.dsh` 挡住——**这是设计意图，不是故障**。要放开，先按 `AGENTS.md`「改范围的前置条件」在新版上跑完二十六套，再把上界挪到 `<0.6.0-0` 并把结果记进 §6。

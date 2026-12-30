@@ -1196,7 +1196,12 @@ const ZH = {
             key: 'workspace',
             payload: flow.workspace,
             busy: flow.busy,
-            onPick: (dir) => flow.open({ path: flow.workspace.sourcePath, cwd: dir }),
+            onPick: (dir, workspaceId) =>
+              flow.open({
+                path: flow.workspace.sourcePath,
+                cwd: dir,
+                ...(typeof workspaceId === 'string' && workspaceId !== '' ? { workspaceId } : {}),
+              }),
             // createCwd=1 是「替我建目录」的显式开关，只有这个按钮按下去才带。
             onCreate: (dir) => flow.open({ path: flow.workspace.sourcePath, cwd: dir, createCwd: '1' }),
             // replaceFile=1：「那个位置是个文件」也能代劳——改名备份后建目录，不删用户文件。
@@ -1447,13 +1452,37 @@ const ZH = {
     function MemoryNotice({ payload, busy, onMerge, onDismiss }) {
       const written = Number(payload?.memoryWritten) || 0;
       const dir = typeof payload?.memoryDir === 'string' ? payload.memoryDir : '';
-      // 在文件管理器里定位这个目录。走 Session Remote 的 openWorkspacePath：
-      // uiWorkspace 没有 openPath 这个方法（只有 openSession/pickDirectory/
-      // listDirectory 等），以前那行判断恒假，按钮点了什么都不发生。
-      // reveal 归文件管理器，open 归默认应用 —— 目录只能 reveal。
+      // 在文件管理器里定位这个目录。DSH 0.4.0 起归 workspace-files 的
+      // desktopFiles.open（remote:desktopFiles），旧宿主上是 Session Remote 的
+      // openWorkspacePath。两者都按可选服务取（ctx.get）：没装或版本旧时按钮
+      // 不动，不连累整条插件起不来。reveal 归文件管理器，open 归默认应用 ——
+      // 目录只能 reveal。
       const openDir = () => {
         if (dir === '') return;
-        const session = host?.remote?.session;
+        // 0.4.0 把「定位到文件管理器」搬到 workspace-files 的 desktopFiles
+        // （remote:desktopFiles）。ctx.get 不需要 inject；直接摸 host.remote 在
+        // 0.4 会抛 without inject，所以放在 try 里兼容旧宿主。
+        let files;
+        try {
+          files = host?.get?.('remote:desktopFiles') ?? host?.remote?.desktopFiles;
+        } catch {
+          files = undefined;
+        }
+        if (typeof files?.open === 'function') {
+          Promise.resolve(files.open({ path: dir, action: 'reveal' })).catch(() => {
+            /* Host 不认这个路径就只显示路径，不弹错 */
+          });
+          return;
+        }
+        let session;
+        try {
+          session =
+            host?.get?.('remote:session') ??
+            host?.get?.('remote.session') ??
+            host?.remote?.session;
+        } catch {
+          session = undefined;
+        }
         if (typeof session?.openWorkspacePath !== 'function') return;
         session.openWorkspacePath({ path: dir, action: 'reveal' }).catch(() => {
           /* Host 不认这个路径就只显示路径，不弹错 */
@@ -2263,9 +2292,10 @@ const ZH = {
           'button',
           {
             type: 'button',
-            key: item.path,
+            // 0.4.0 起一个目录上可以有多个工作区，只用 path 当 key 会撞。
+            key: typeof item.id === 'string' && item.id !== '' ? item.id : item.path,
             disabled: busy || item.exists === false,
-            onClick: () => onPick(item.path),
+            onClick: () => onPick(item.path, item.id),
             title: item.exists === false ? `${item.path}${L.wsMissing}` : item.path,
             style: {
               display: 'flex',
@@ -2765,9 +2795,10 @@ const ZH = {
     }
 
     let host = null;
-    // remote / remote.session 是点路径形式声明的服务依赖（Cordis 按路径取服务）。
-    // 少了它们 ctx.remote 是 undefined，"打开记忆目录"就只能静默失败。
-    const inject = ['slots', 'sessions', 'uiWorkspace', 'remote', 'remote.session'];
+    // remote 命名空间不写进 inject：0.4.0 起按 `remote:<namespace>` 关联声明，
+    // 而这里只用可选服务（ctx.get）取 desktopFiles / 旧版的 remote.session，
+    // 取不到就退回「只显示路径」，不让整条插件因为一个按钮起不来。
+    const inject = ['slots', 'sessions', 'uiWorkspace'];
 
     function apply(ctx) {
       // 不 await：界面先用中文渲染，语言包到了下一帧自然替换，不挡首屏。

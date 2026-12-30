@@ -1851,7 +1851,13 @@ function commitSource(result, id, sourcePath, originalId) {
 
 /* ───────────────────────── 工作区列表（打开时选落点） ───────────────────────── */
 
-/** `$DSH_HOME/storages/workspace.json` → [{ id, title, path, exists }] */
+/**
+ * `$DSH_HOME/storages/workspace.json` → [{ id, title, path, exists }]
+ *
+ * DSH 0.4.0 起存储域是 v3：工作区记录只有 `title` / `defaultEnvironmentId` /
+ * `sessionIds`，目录搬进了 `environments[<envId>].resources[0].path`（第一个是主目录）。
+ * v2 的 `value.path` 仍然兼容——旧版本宿主上读到的就是那一份。
+ */
 function readWorkspaces() {
   const file = path.join(dshHome(), 'storages', 'workspace.json');
   let raw;
@@ -1862,9 +1868,21 @@ function readWorkspaces() {
   }
   const table = raw?.tables?.workspaces;
   if (table === undefined || table === null || typeof table !== 'object') return [];
+  const envTable = raw?.tables?.environments;
+  const environments = envTable !== undefined && envTable !== null && typeof envTable === 'object' ? envTable : {};
+  const mainDirOf = (value) => {
+    if (typeof value?.path === 'string' && value.path !== '') return value.path;
+    const envId = value?.defaultEnvironmentId;
+    const env = typeof envId === 'string' ? environments[envId] : undefined;
+    const resources = Array.isArray(env?.resources) ? env.resources : [];
+    const first = resources[0];
+    // 官方 mainDirectoryOf(environment) 直接取 resources[0].path，不额外判 kind。
+    if (typeof first?.path === 'string' && first.path !== '') return first.path;
+    return '';
+  };
   const list = [];
   for (const [id, value] of Object.entries(table)) {
-    const cwd = typeof value?.path === 'string' ? value.path : '';
+    const cwd = mainDirOf(value);
     if (cwd === '') continue;
     list.push({
       id,
@@ -3978,6 +3996,62 @@ export async function unarchiveInDsh(ctx, sessionId) {
 }
 
 /**
+ * 把导入的会话挂到所选工作区（DSH 0.4.0 起成员关系按 workspace.json 的
+ * `sessionIds` 记，不再看会话目录）。没有 `workspaceRegistry` 的旧宿主返回
+ * `{ skipped: 'no-service' }`；挂不上不影响导入，只是那条会话落在「未分组」。
+ *
+ * 优先用界面选的工作区 id（一个目录上可以有好几个工作区，只凭路径分不出来），
+ * 没有 id 再按主目录 `resolveByPath` 找第一个。
+ * 刚落盘的会话可能还没被持久化列表索引到，`attachSession` 会报
+ * 「session persistence holds no such session」——只对这一种重试几拍。
+ * @param ctx - Host context（`workspaceRegistry` 走可选服务）。
+ * @param sessionId - 要挂的会话。
+ * @param options - `{ workspaceId?, cwd? }`。
+ */
+export async function attachSessionInDsh(ctx, sessionId, options = {}) {
+  try {
+    const registry = ctx?.get?.('workspaceRegistry');
+    if (registry === undefined || registry === null || typeof registry.get !== 'function') {
+      return { skipped: 'no-service' };
+    }
+    const workspaceId =
+      typeof options.workspaceId === 'string' && options.workspaceId !== '' ? options.workspaceId : undefined;
+    const cwd = typeof options.cwd === 'string' && options.cwd !== '' ? options.cwd : undefined;
+    let workspace;
+    if (workspaceId !== undefined) {
+      workspace = registry.get(workspaceId);
+    } else if (cwd !== undefined) {
+      if (typeof registry.resolveByPath === 'function') workspace = await registry.resolveByPath(cwd);
+      // 0.4 起会话必须挂在某个工作区记录下才出现在侧栏。用户选的新目录还没有
+      // 工作区记录时补建一个（create 已存在则复用，不产生重复记录）。
+      if ((workspace === undefined || workspace === null) && typeof registry.create === 'function') {
+        workspace = await registry.create(cwd, path.basename(cwd) || cwd);
+      }
+    }
+    if (workspace === undefined || workspace === null || typeof workspace.attachSession !== 'function') {
+      return { skipped: 'no-workspace' };
+    }
+    let lastError;
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      try {
+        await workspace.attachSession(sessionId);
+        return { attached: true, workspaceId: workspace.id };
+      } catch (error) {
+        lastError = error;
+        const text = String(error?.message ?? error);
+        if (!/no such session/i.test(text)) break;
+        await new Promise((resolve) => {
+          setTimeout(resolve, 150);
+        });
+      }
+    }
+    return { error: String(lastError?.message ?? lastError) };
+  } catch (error) {
+    return { error: String(error?.message ?? error) };
+  }
+}
+
+/**
  * `?path=<file>` 直接导入；没有 path 时弹原生打开窗口。
  * 返回 { status:'opened', sessionId, ... } 供客户端跳转。
  * `hooks.unarchive` 由宿主注入，导入成功后用来取消归档。
@@ -4049,6 +4123,10 @@ async function openFromQuery(request, query, hooks = {}) {
 
   try {
     const cwd = typeof query.cwd === 'string' && query.cwd.trim() !== '' ? query.cwd.trim() : undefined;
+    // 界面选工作区时一并带上工作区 id：0.4.0 起同一目录可以有多个工作区，
+    // 只凭 cwd 分不出该挂到哪个里面（见 attachSessionInDsh）。
+    const workspaceId =
+      typeof query.workspaceId === 'string' && query.workspaceId.trim() !== '' ? query.workspaceId.trim() : undefined;
     const onConflict = typeof query.onConflict === 'string' ? query.onConflict : 'ask';
     // 记忆落盘方式：默认只落副本（安全默认）。restore 只覆盖本机已有文件；new 额外允许
     // 新建本机没有的文件。白名单只认精确字符串，别用 !== 'copy' 之类的兜底——多一个拼写
@@ -4081,12 +4159,19 @@ async function openFromQuery(request, query, hooks = {}) {
     // 包校验没过 / 包比插件新：都不是 200。沿用原来的 500，客户端按 status 字段决定弹哪个窗。
     if (result.status === 'package-broken' || result.status === 'newer-package') return jsonResponse(result, 500);
     if (result.conflict === true) return jsonResponse({ status: 'conflict', ...result }, 409);
+    // 0.4.0 起会话不再靠目录归属工作区：导入成功后把会话挂回所选工作区。
+    // 旧宿主没有 registry，这一步返回 skipped，不影响返回体。
+    let workspaceAttach;
+    if (typeof hooks.attachWorkspace === 'function' && typeof result.sessionId === 'string' && result.sessionId !== '') {
+      workspaceAttach = await hooks.attachWorkspace(result.sessionId, workspaceId, result.cwd ?? cwd);
+    }
     // 来源指纹已经在 importPackage 的成功路径末尾（commitSource）记过一次，这里不再写第二遍：
     // 这一步用的是打开之前读到的 state 快照，整表写回会把导入期间别的会话的键抹掉。
     return jsonResponse({
       status: 'opened',
       ...result,
       archive,
+      workspaceAttach,
       cloud: cloudMarkOf(source),
       warning: result.packageLockBlocked ?? undefined,
     });
@@ -4139,7 +4224,11 @@ export function apply(ctx) {
     requestBody: 'buffered',
     fetch: async (request) => {
       try {
-        return await handleOpen(request, { unarchive: (sessionId) => unarchiveInDsh(ctx, sessionId) });
+        return await handleOpen(request, {
+          unarchive: (sessionId) => unarchiveInDsh(ctx, sessionId),
+          attachWorkspace: (sessionId, workspaceId, cwd) =>
+            attachSessionInDsh(ctx, sessionId, { workspaceId, cwd }),
+        });
       } catch (error) {
         ctx.logger?.warn?.('[dsh-session-save] open route failed', error);
         return jsonResponse({ status: 'error', message: '内部错误，详见日志' }, 500);

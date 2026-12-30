@@ -264,6 +264,172 @@ for (const name of memoryAfter) {
   }
 }
 
+// ── 0.4.0：工作区清单读 v3（defaultEnvironmentId → environments.resources）──
+{
+  const file = path.join(DSH_HOME, 'storages', 'workspace.json');
+  const backup = fs.existsSync(file) ? fs.readFileSync(file) : undefined;
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      tables: {
+        workspaces: {
+          'ws-v3': { title: '三版工作区', defaultEnvironmentId: 'env-1', sessionIds: ['s-1'] },
+          'ws-legacy': { title: '二版旧条目', path: tmpDir, sessionIds: [] },
+          'ws-blank': { title: '环境缺失', defaultEnvironmentId: 'missing', sessionIds: [] },
+        },
+        environments: {
+          'env-1': { resources: [{ kind: 'dir', path: tmpDir }] },
+        },
+      },
+    }),
+    'utf8',
+  );
+  try {
+    const response = await handlers.get('/api/session.workspaces')(
+      new Request('http://127.0.0.1:3080/api/session.workspaces'),
+    );
+    const body = await response.json();
+    const list = Array.isArray(body?.workspaces) ? body.workspaces : [];
+    const v3 = list.find((w) => w.id === 'ws-v3');
+    const legacy = list.find((w) => w.id === 'ws-legacy');
+    check(response.status === 200, 'v3 工作区清单返回 200', `HTTP ${response.status}`);
+    check(
+      v3 !== undefined && v3.path === tmpDir && v3.exists === true && v3.title === '三版工作区',
+      'v3 工作区从 defaultEnvironmentId 解析主目录',
+      JSON.stringify(v3),
+    );
+    check(legacy !== undefined && legacy.path === tmpDir && legacy.exists === true, '二版 path 字段兼容保留', JSON.stringify(legacy));
+    check(list.every((w) => w.id !== 'ws-blank'), '环境缺失的条目被跳过、不猜路径', JSON.stringify(list));
+  } finally {
+    if (backup === undefined) fs.rmSync(file, { force: true });
+    else fs.writeFileSync(file, backup);
+  }
+}
+
+// ── 0.4.0：导入后把会话挂回所选工作区（workspaceRegistry）──────────────
+{
+  const callsA = [];
+  const callsB = [];
+  const wsA = {
+    id: 'ws-a',
+    async attachSession(id) {
+      callsA.push(id);
+      if (callsA.length === 1) throw new Error(`cannot validate session '${id}': session persistence holds no such session`);
+    },
+  };
+  const wsB = {
+    id: 'ws-b',
+    async attachSession(id) {
+      callsB.push(id);
+    },
+  };
+  const registry = {
+    get: (id) => (id === 'ws-a' ? wsA : undefined),
+    resolveByPath: async (dir) => (dir === tmpDir ? wsB : undefined),
+  };
+  const ctx = { get: (name) => (name === 'workspaceRegistry' ? registry : undefined) };
+
+  const retried = await mod.attachSessionInDsh(ctx, 'session-1', { workspaceId: 'ws-a', cwd: tmpDir });
+  check(
+    retried.attached === true && retried.workspaceId === 'ws-a' && callsA.length === 2 && callsB.length === 0,
+    '指定工作区 id 优先：索引未就绪时重试后挂上',
+    JSON.stringify(retried) + ` · callsA=${callsA.length}`,
+  );
+
+  const byPath = await mod.attachSessionInDsh(ctx, 'session-2', { cwd: tmpDir });
+  check(
+    byPath.attached === true && byPath.workspaceId === 'ws-b' && callsB.includes('session-2'),
+    '没有工作区 id 时按目录 resolveByPath 挂第一个',
+    JSON.stringify(byPath),
+  );
+
+  const unknown = await mod.attachSessionInDsh(ctx, 'session-3', { workspaceId: 'nope' });
+  check(unknown.skipped === 'no-workspace', '工作区不存在时不瞎挂', JSON.stringify(unknown));
+
+  const noService = await mod.attachSessionInDsh({}, 'session-4', { cwd: tmpDir });
+  check(noService.skipped === 'no-service', '旧宿主没有 workspaceRegistry 时跳过', JSON.stringify(noService));
+
+  let always = 0;
+  const ownedErr = await mod.attachSessionInDsh(
+    {
+      get: () => ({
+        get: () => ({
+          id: 'ws-c',
+          async attachSession() {
+            always += 1;
+            throw new Error("cannot attach session 'session-5': workspace 'ws-other' already accounts it");
+          },
+        }),
+      }),
+    },
+    'session-5',
+    { workspaceId: 'ws-c' },
+  );
+  check(
+    typeof ownedErr.error === 'string' && always === 1,
+    '被别的工作区占着不重试，只回 error',
+    JSON.stringify(ownedErr) + ` · calls=${always}`,
+  );
+
+  // 0.4 起目录还没有工作区记录时，导入后补建一个挂上。
+  const created = [];
+  const wsNew = { id: 'ws-new', async attachSession() {} };
+  const createdResult = await mod.attachSessionInDsh(
+    {
+      get: () => ({
+        get: () => undefined,
+        resolveByPath: async () => undefined,
+        create: async (dir, title) => {
+          created.push({ dir, title });
+          return wsNew;
+        },
+      }),
+    },
+    'session-6',
+    { cwd: tmpDir },
+  );
+  check(
+    createdResult.attached === true &&
+      createdResult.workspaceId === 'ws-new' &&
+      created.length === 1 &&
+      created[0].dir === tmpDir,
+    '目录没有工作区记录时补建并挂上',
+    JSON.stringify(createdResult) + ` · created=${JSON.stringify(created)}`,
+  );
+
+  // 经路由走一遍：真实 apply 把 hooks.attachWorkspace 接进 openFromQuery。
+  const routes2 = new Map();
+  mod.apply({
+    connection: {
+      fetch: {
+        register: (spec) => {
+          routes2.set(spec.path, spec.fetch);
+        },
+      },
+    },
+    get: (name) => (name === 'workspaceRegistry' ? registry : undefined),
+  });
+  const url = new URL('http://127.0.0.1:3080/x');
+  url.searchParams.set('path', pkg);
+  // 用会话自己的原 cwd：同 id + 同 createdAt + 同 cwd → 复用，不新建会话目录，
+  // 否则会绕过前面那段「删掉本次新建的 project 目录」的收尾。
+  url.searchParams.set('cwd', target.header.cwd);
+  url.searchParams.set('workspaceId', 'ws-a');
+  url.searchParams.set('onConflict', 'reuse');
+  const response = await routes2.get('/api/session.open')(new Request(url));
+  const body = await response.json();
+  check(
+    response.status === 200 &&
+      body.status === 'opened' &&
+      body.workspaceAttach?.attached === true &&
+      body.workspaceAttach?.workspaceId === 'ws-a' &&
+      callsA.length === 3,
+    'open 路由把 workspaceId 传给 attachSession 并回执 workspaceAttach',
+    `HTTP ${response.status} · ${JSON.stringify(body.workspaceAttach)}`,
+  );
+}
+
 fs.rmSync(tmpDir, { recursive: true, force: true });
 restoreState();
 check(listDirs(SESSIONS).size === sessionsBefore.size, '会话目录已复原', `${listDirs(SESSIONS).size} 个`);
